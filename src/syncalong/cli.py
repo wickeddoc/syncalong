@@ -206,7 +206,7 @@ def _summary_lines(
             "found in the audio; the timestamps are probably unreliable."
         )
         lines.append(
-            "Try a larger model (-m), an explicit language (-l), "
+            "Try another model (-m), an explicit language (-l), "
             "or --separate-vocals."
         )
     return lines

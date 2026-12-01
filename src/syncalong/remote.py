@@ -140,6 +140,10 @@ class RemoteTranscriber:
             separate_vocals=separate_vocals,
         ).words
 
+    # Lets detailed_transcription() tell this delegate from a replacement
+    # (a patch or stub in someone's tests), which must then be the one called.
+    _stock_transcribe = transcribe
+
     def transcribe_detailed(
         self,
         audio_path: Path,

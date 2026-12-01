@@ -422,6 +422,51 @@ class TestTranscriptionDetail:
         out = detailed_transcription(tx, Path("s.mp3"))
         assert [w.word for w in out.words] == ["mine"]
 
+    def test_transcribe_patched_on_the_class_is_honoured(self, monkeypatch):
+        def fake(self, audio_path, **kwargs):
+            return [WordTimestamp("patched", "patched", 0.0, 1.0)]
+
+        monkeypatch.setattr(Transcriber, "transcribe", fake)
+        tx = Transcriber(model=_FakeModel(self.RESULT))
+        out = detailed_transcription(tx, Path("s.mp3"))
+        assert [w.word for w in out.words] == ["patched"]
+
+    def test_transcribe_stubbed_on_the_instance_is_honoured(self):
+        tx = Transcriber(model=_FakeModel(self.RESULT))
+        stub = [WordTimestamp("stub", "stub", 0.0, 1.0)]
+        setattr(tx, "transcribe", lambda audio_path, **kwargs: stub)  # noqa: B010
+        assert detailed_transcription(tx, Path("s.mp3")).words == stub
+
+    def test_remote_transcribe_patched_on_the_class_is_honoured(self, monkeypatch):
+        from syncalong.remote import RemoteTranscriber
+
+        def fake(self, audio_path, **kwargs):
+            return [WordTimestamp("remote", "remote", 0.0, 1.0)]
+
+        monkeypatch.setattr(RemoteTranscriber, "transcribe", fake)
+        out = detailed_transcription(RemoteTranscriber("http://x"), Path("s.mp3"))
+        assert [w.word for w in out.words] == ["remote"]
+
+    def test_align_uses_a_mock_patched_transcribe(self):
+        from unittest import mock
+
+        tx = Transcriber(model=_FakeModel({"segments": []}))
+        words = [WordTimestamp("hello", "hello", 1.0, 1.5)]
+        with mock.patch.object(Transcriber, "transcribe", return_value=words) as m:
+            res = align("hello\n", "s.mp3", transcriber=tx)
+        assert m.called
+        assert res.measured == 1
+
+    def test_third_party_class_with_both_methods_gets_detail(self):
+        class Own:
+            def transcribe(self, audio_path, **kwargs):
+                return self.transcribe_detailed(audio_path, **kwargs).words
+
+            def transcribe_detailed(self, audio_path, **kwargs):
+                return Transcription([], "pt", 0.8)
+
+        assert detailed_transcription(Own(), Path("s.mp3")).language == "pt"
+
     def test_subclass_overriding_only_transcribe_detailed_is_honoured(self):
         class Custom(Transcriber):
             def transcribe_detailed(self, audio_path, **kwargs):
@@ -901,7 +946,7 @@ class TestCliSummary:
         "WARNING: only 41% of the lyric words were found in the audio; "
         "the timestamps are probably unreliable."
     )
-    HINT = "Try a larger model (-m), an explicit language (-l), or --separate-vocals."
+    HINT = "Try another model (-m), an explicit language (-l), or --separate-vocals."
     DONE = "Done — 30 of 33 sung lines measured, 3 estimated."
 
     def _result(self, measured=30, estimated=3, sung=33, coverage=0.9):

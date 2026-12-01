@@ -14,7 +14,9 @@ results are published.
 
 Example:
     python benchmarks/accuracy.py --models small medium --device cuda \\
-        --markdown results.md --json results.json
+        --markdown /tmp/accuracy.md --json /tmp/accuracy.json
+
+Write result files outside the repository: the JSON lists every song by name.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
+import http.client
 import json
 import shutil
 import statistics
@@ -382,8 +385,9 @@ def fetch(data_dir: Path, rel_path: str) -> Path:
     """Return the local copy of one dataset file, downloading it if missing.
 
     The file is written under a temporary name and renamed only once it is
-    complete, so an interrupted download never leaves a file that looks
-    whole.
+    complete — and its size matches the ``Content-Length`` the server
+    announced — so an interrupted or truncated download never leaves a file
+    that looks whole.
 
     Args:
         data_dir: Dataset cache directory.
@@ -393,8 +397,10 @@ def fetch(data_dir: Path, rel_path: str) -> Path:
         The local path, ``data_dir / rel_path``.
 
     Raises:
-        OSError: If the download still fails after
+        OSError: If the download still fails, or is still incomplete, after
             :data:`DOWNLOAD_ATTEMPTS` attempts.
+        http.client.HTTPException: If the server keeps breaking the HTTP
+            exchange.
     """
     target = data_dir / rel_path
     if target.exists():
@@ -407,9 +413,19 @@ def fetch(data_dir: Path, rel_path: str) -> Path:
             response = urllib.request.urlopen(url, timeout=60)
             with response, open(part, "wb") as out:
                 shutil.copyfileobj(response, out)
+            # A connection that closes early gives a short read, not an
+            # error, so check the size against what the server announced.
+            headers = getattr(response, "headers", None)
+            announced = headers.get("Content-Length") if headers else None
+            received = part.stat().st_size
+            if announced is not None and received != int(announced):
+                raise OSError(
+                    f"incomplete download of {rel_path}: "
+                    f"{received} of {announced} bytes"
+                )
             part.replace(target)
             break
-        except OSError:
+        except (OSError, http.client.HTTPException):
             part.unlink(missing_ok=True)
             if attempt == DOWNLOAD_ATTEMPTS:
                 raise

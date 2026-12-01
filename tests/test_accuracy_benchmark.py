@@ -251,6 +251,56 @@ class TestFetch:
         assert not (tmp_path / "subsets" / "en" / "mp3" / "x.mp3").exists()
 
 
+class _Response(io.BytesIO):
+    """A urlopen() result that announces a Content-Length."""
+
+    def __init__(self, body, announced):
+        super().__init__(body)
+        self.headers = {"Content-Length": str(announced)}
+
+
+class TestFetchLength:
+    def test_short_download_is_not_accepted(self, tmp_path, monkeypatch):
+        # The server announces 1000 bytes and closes after 10: a short read is
+        # silent, so only the length check can catch it.
+        attempts = []
+
+        def truncated(url, timeout=None):
+            attempts.append(url)
+            return _Response(b"only ten b", announced=1000)
+
+        monkeypatch.setattr(accuracy.urllib.request, "urlopen", truncated)
+        monkeypatch.setattr(accuracy.time, "sleep", lambda seconds: None)
+        with pytest.raises(OSError, match="incomplete"):
+            accuracy.fetch(tmp_path, "subsets/en/mp3/x.mp3")
+        assert len(attempts) == 3
+        assert [p for p in tmp_path.rglob("*") if p.is_file()] == []
+
+    def test_download_of_the_announced_size_is_accepted(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(
+            accuracy.urllib.request,
+            "urlopen",
+            lambda url, timeout=None: _Response(b"data", announced=4),
+        )
+        assert accuracy.fetch(tmp_path, "lyrics/x.txt").read_bytes() == b"data"
+
+    def test_protocol_errors_are_retried(self, tmp_path, monkeypatch):
+        import http.client
+
+        calls = []
+
+        def flaky(url, timeout=None):
+            calls.append(url)
+            if len(calls) == 1:
+                raise http.client.IncompleteRead(b"par")
+            return _Response(b"data", announced=4)
+
+        monkeypatch.setattr(accuracy.urllib.request, "urlopen", flaky)
+        monkeypatch.setattr(accuracy.time, "sleep", lambda seconds: None)
+        assert accuracy.fetch(tmp_path, "lyrics/x.txt").read_bytes() == b"data"
+        assert len(calls) == 2
+
+
 class TestCacheKey:
     def test_key_depends_on_options(self):
         base = accuracy.cache_key(model="base", language=None, separate_vocals=False)

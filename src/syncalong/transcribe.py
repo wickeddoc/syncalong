@@ -303,6 +303,10 @@ class Transcriber:
             separate_vocals=separate_vocals,
         ).words
 
+    # Lets detailed_transcription() tell this delegate from a replacement
+    # (a patch or stub in someone's tests), which must then be the one called.
+    _stock_transcribe = transcribe
+
     def transcribe_detailed(
         self,
         audio_path: Path,
@@ -375,8 +379,14 @@ class Transcriber:
             model object gives ``(None, None)``, leaving detection to the
             model itself.
         """
-        if getattr(self._model, "is_multilingual", None) is False:
+        # Compared by identity on purpose: Whisper reports a real bool, while
+        # an injected stand-in (a MagicMock has *every* attribute) does not —
+        # and a stand-in must never be driven through real Whisper code.
+        multilingual = getattr(self._model, "is_multilingual", None)
+        if multilingual is False:
             return "en", None
+        if multilingual is not True:
+            return None, None
         if not callable(getattr(self._model, "detect_language", None)):
             return None, None
         return _vote(_language_window_probs(self._model, audio_path))
@@ -398,10 +408,10 @@ class Transcriber:
 def _prefers_detailed(transcriber: object) -> bool:
     """Decide whether to call ``transcribe_detailed`` on a transcriber object.
 
-    The answer is read off the object's class: ``transcribe_detailed`` must
-    exist, and ``transcribe`` must not have been overridden further down the
-    class hierarchy — a subclass that customises only ``transcribe()`` expects
-    that method to be the one that runs.
+    ``transcribe_detailed`` is used only when nobody has customised
+    ``transcribe``: whoever overrides, patches or stubs ``transcribe()`` —
+    in a subclass, on the class, or on the instance — expects that method to
+    be the one that runs.
 
     Args:
         transcriber: Any object implementing ``transcribe(...)``.
@@ -409,6 +419,8 @@ def _prefers_detailed(transcriber: object) -> bool:
     Returns:
         ``True`` when ``transcribe_detailed`` should be used.
     """
+    if "transcribe" in getattr(transcriber, "__dict__", {}):
+        return False  # stubbed on the instance
     mro = type(transcriber).__mro__
     detailed = next(
         (i for i, cls in enumerate(mro) if "transcribe_detailed" in vars(cls)), None
@@ -416,7 +428,15 @@ def _prefers_detailed(transcriber: object) -> bool:
     if detailed is None:
         return False
     plain = next((i for i, cls in enumerate(mro) if "transcribe" in vars(cls)), None)
-    return plain is None or plain >= detailed
+    if plain is None:
+        return True
+    if plain < detailed:
+        return False  # overridden further down the class hierarchy
+    # syncalong's own classes record their delegating transcribe(); if the
+    # class attribute is no longer that function, it has been patched.
+    owner = vars(mro[plain])
+    stock = owner.get("_stock_transcribe")
+    return stock is None or owner["transcribe"] is stock
 
 
 def detailed_transcription(
@@ -431,9 +451,10 @@ def detailed_transcription(
 
     Uses ``transcriber.transcribe_detailed(...)`` when the object's class
     provides it, and falls back to ``transcriber.transcribe(...)`` for objects
-    that only implement the original interface (or subclasses that override
-    only ``transcribe``). In the fallback case the language is the caller's
-    value, or ``None``.
+    that only implement the original interface — and whenever ``transcribe``
+    has been overridden, patched or stubbed, so existing subclasses and test
+    doubles keep being called. In the fallback case the language is the
+    caller's value, or ``None``.
 
     Args:
         transcriber: A :class:`Transcriber`,

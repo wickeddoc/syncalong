@@ -118,6 +118,20 @@ class TestTranscriberVote:
         assert "language" not in model.calls[0]
         assert (out.language, out.language_probability) == (None, None)
 
+    def test_mock_model_does_not_trigger_the_vote(self, monkeypatch):
+        # A MagicMock has every attribute, detect_language included; an injected
+        # test double must still never reach Whisper.
+        from unittest.mock import MagicMock
+
+        monkeypatch.setattr(tr, "_language_window_probs", _vote_must_not_run)
+        model = MagicMock()
+        model.transcribe.return_value = {
+            "segments": [{"words": [{"word": " hi", "start": 0.0, "end": 0.5}]}]
+        }
+        words = tr.Transcriber(model=model).transcribe(Path("s.mp3"))
+        assert [w.word for w in words] == ["hi"]
+        assert "language" not in model.transcribe.call_args.kwargs
+
     def test_vote_runs_on_the_separated_vocals(self, monkeypatch):
         monkeypatch.setattr(importlib.util, "find_spec", lambda name: object())
         fake_vs = types.ModuleType("syncalong.vocal_separator")
