@@ -100,7 +100,10 @@ readers when they're viewing `latest` rather than a release.
 Releases are automated and driven entirely by **git tags** (see
 [versioning](#versioning)):
 
-1. Update [`CHANGELOG.md`](changelog.md) with the new version's notes.
+1. Update [`CHANGELOG.md`](changelog.md): give the new version its own
+   `## [X.Y.Z] — YYYY-MM-DD` section (move the entries out of `[Unreleased]`,
+   set the date) and add its `[X.Y.Z]: …/compare/…` link at the bottom. Preview
+   what will be published with `python scripts/release_notes.py vX.Y.Z`.
 2. Tag the release and push the tag:
 
     ```bash
@@ -111,6 +114,9 @@ Releases are automated and driven entirely by **git tags** (see
 3. The `release` workflow builds the sdist + wheel, publishes them to
    [PyPI](https://pypi.org/project/syncalong/) via Trusted Publishing (OIDC, no
    stored token), and creates a GitHub Release with the artifacts attached.
+   The release notes are that version's section of `CHANGELOG.md`, so what you
+   wrote in step 1 is what the release lists. A tag whose version has no
+   changelog section fails the workflow before anything is published.
 
 Tags should be of the form `vMAJOR.MINOR.PATCH`.
 

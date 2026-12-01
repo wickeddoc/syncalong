@@ -109,20 +109,28 @@ Liveness probe. Returns the loaded model name (`null` until the model is loaded
 Send `Authorization: Bearer <token>` when the server is started with a token.
 
 On success (`200`) the body is the transcript — a list of word timestamps plus
-the model that produced them:
+the model that produced them and the language it decoded with:
 
 ```json
 {
   "words": [
     { "word": "hello", "raw": "Hello", "start": 12.34, "end": 12.71 }
   ],
-  "model": "medium"
+  "model": "medium",
+  "language": "en",
+  "language_probability": 0.97
 }
 ```
 
 `word` is the normalized token used for matching; `raw` is Whisper's original
 text; `start`/`end` are seconds. The client rebuilds `WordTimestamp` records
 from this and aligns locally.
+
+`language` is the request's `language` when one was sent, otherwise the
+language the server detected from the whole song; `language_probability` is the
+detection's confidence, or `null` when the language was given. Both fields are
+**new in 2.1** and purely additive: a 2.0 client ignores them, and a 2.1 client
+talking to a 2.0 server simply reports no detected language.
 
 Error responses carry a JSON `{"detail": "…"}` body:
 

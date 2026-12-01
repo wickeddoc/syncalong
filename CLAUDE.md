@@ -17,13 +17,13 @@ lyrics file ─► lyrics.py ─────────┘
 - `cli.py` — Argparse CLI and orchestration. Entry point: `main()`. Registered as `syncalong` console script.
 - `lyrics.py` — Parses a plain-text lyrics file into `LyricLine` dataclasses. Detects section headers like `[Chorus]` and `(Bridge)` as blank lines. Also builds the Whisper `initial_prompt` from the lyric text (`lyrics_prompt()`).
 - `textnorm.py` — Shared `normalize()` (lowercase, strip accents, collapse whitespace; apostrophes deleted so contractions stay one token, other punctuation becomes a word boundary so hyphenated compounds split) used by both `lyrics.py` and `transcribe.py` so the two sides of the aligner normalize identically.
-- `transcribe.py` — The `Transcriber` class loads a Whisper model once (`whisper.load_model()`) and exposes `.transcribe()` (with `word_timestamps=True`, `condition_on_previous_text=False`, and an optional lyrics `initial_prompt`), returning `WordTimestamp` dataclasses. A long-running caller reuses one `Transcriber`; `transcribe_audio()` is a thin one-shot wrapper over it (unchanged API). The heavy whisper import stays lazy inside `Transcriber.__init__` (reached only when no model is injected), so `import syncalong` never pulls in whisper.
-- `remote.py` — stdlib-only `RemoteTranscriber`, same `.transcribe()` interface as `Transcriber`, but uploads audio to a syncalong server over HTTP (`urllib`) and returns the word timestamps it computes. Lets a thin client (no Whisper, no GPU) drive the same `align()` pipeline.
-- `server.py` — FastAPI `create_app` + `/health` + `/transcribe`, model loaded lazily/once. Only imported by `syncalong.cli.serve_main` and the `syncalong-serve` console script (the `server` extra); never imported by the package root, so `import syncalong` never pulls in fastapi.
-- `align.py` — Core algorithm. Needleman–Wunsch-style DP over the flat lyric word list × transcript word list. Uses `rapidfuzz.fuzz.ratio` for fuzzy word scoring (falls back to `difflib`; scores are `functools.cache`d since song vocabularies repeat heavily). Enforces monotonic alignment so repeated sections don't cross-match. Interpolates timestamps linearly for unmatched lines between matched anchors, and extrapolates lines before the first / after the last anchor from the transcript's start and end times. Public API: `align_lyrics_to_transcript()`.
+- `transcribe.py` — The `Transcriber` class loads a Whisper model once (`whisper.load_model()`) and exposes `.transcribe()` (with `word_timestamps=True`, `condition_on_previous_text=False`, and an optional lyrics `initial_prompt`), returning `WordTimestamp` dataclasses. `.transcribe_detailed()` does the work and returns a `Transcription` (words + `language` + `language_probability`); `.transcribe()` returns its `.words`. When no language is given it is detected by a **whole-song vote**: `detect_language` probabilities averaged over up to 8 thirty-second windows (`_window_starts`, `_spaced_indices`, `_vote` are pure and unit-tested; `_language_window_probs` is the only whisper-touching piece). The vote only runs for a real multilingual Whisper model (`is_multilingual is True`, checked by identity so a `MagicMock` stand-in never reaches Whisper); any other model object is called exactly as before. `detailed_transcription(transcriber, …)` is the one place that decides between `transcribe_detailed` and plain `transcribe` — it falls back to `transcribe()` for duck types and whenever `transcribe` was overridden in a subclass, patched on the class, or stubbed on the instance (`_stock_transcribe` records the stock delegate for that check). `DEFAULT_MODEL` (`medium`) is the single source of every model default. A long-running caller reuses one `Transcriber`; `transcribe_audio()` is a thin one-shot wrapper over it (unchanged API). The heavy whisper import stays lazy inside `Transcriber.__init__` (reached only when no model is injected), so `import syncalong` never pulls in whisper.
+- `remote.py` — stdlib-only `RemoteTranscriber`, same `.transcribe()` / `.transcribe_detailed()` interface as `Transcriber`, but uploads audio to a syncalong server over HTTP (`urllib`) and returns the word timestamps it computes. Lets a thin client (no Whisper, no GPU) drive the same `align()` pipeline.
+- `server.py` — FastAPI `create_app` + `/health` + `/transcribe` (response: `words`, `model`, plus `language` / `language_probability` since 2.1 — additive, so old clients and servers interoperate), model loaded lazily/once. Only imported by `syncalong.cli.serve_main` and the `syncalong-serve` console script (the `server` extra); never imported by the package root, so `import syncalong` never pulls in fastapi.
+- `align.py` — Core algorithm. Needleman–Wunsch-style DP over the flat lyric word list × transcript word list. Uses `rapidfuzz.fuzz.ratio` for fuzzy word scoring (falls back to `difflib`; scores are `functools.cache`d since song vocabularies repeat heavily). Enforces monotonic alignment so repeated sections don't cross-match. Interpolates timestamps linearly for unmatched lines between matched anchors, and extrapolates lines before the first / after the last anchor from the transcript's start and end times. Public API: `align_lines()` returns one `TimedLine` per lyric line (timestamp, `source` = `matched`/`interpolated`/`extrapolated`, `matched_words`); `align_lyrics_to_transcript()` is its `(line, timestamp)` view.
 - `formatter.py` — Converts `list[tuple[LyricLine, float | None]]` to LRC string. Timestamps formatted as `[mm:ss.xx]`.
 - `vocal_separator.py` — Optional module, only imported when `--separate-vocals` is passed. Shells out to `demucs` via subprocess to isolate vocals before transcription. Progress streams to stderr (stdout stays clean for LRC). The temp output dir is reclaimed per call: `Transcriber.transcribe()` calls `cleanup_separation()` right after transcribing (critical for the long-running server — on a tmpfs `/tmp` leaked stems accumulate in RAM), failures clean up immediately, and an `atexit` backstop covers one-shot CLI runs and crashes.
-- `pipeline.py` — High-level library facade. `align()` runs the whole lyrics+audio → `AlignmentResult` pipeline (`.timed_lines`, `.lrc`, `.matched`, `.total`); its `lyrics` argument is type-driven (`Path` = read a file, `str` = lyrics text, `list[LyricLine]` = already parsed). `align_to_lrc()` returns just the LRC string. `separate_vocals=True` raises `ModuleNotFoundError` when demucs is absent (library-appropriate, vs the CLI's `sys.exit`). Both are re-exported from the package root alongside the building blocks; the CLI keeps its own orchestration so its stderr/exit behavior is unchanged.
+- `pipeline.py` — High-level library facade. `align()` runs the whole lyrics+audio → `AlignmentResult` pipeline (`.timed_lines`, `.lrc`, `.matched`, `.total`, and the truthful fields `.lines`, `.measured`, `.estimated`, `.sung`, `.word_coverage`, `.language`; `build_result()` derives them all from `align_lines()` output and is shared with the CLI); its `lyrics` argument is type-driven (`Path` = read a file, `str` = lyrics text, `list[LyricLine]` = already parsed). `align_to_lrc()` returns just the LRC string. `separate_vocals=True` raises `ModuleNotFoundError` when demucs is absent (library-appropriate, vs the CLI's `sys.exit`). Both are re-exported from the package root alongside the building blocks; the CLI keeps its own orchestration so its stderr/exit behavior is unchanged.
 
 ## Key Design Decisions
 
@@ -31,7 +31,10 @@ lyrics file ─► lyrics.py ─────────┘
 - **Monotonic DP alignment.** The mapping must be order-preserving — word 5 in the lyrics can't match a transcript word that comes before word 4's match. This prevents repeated choruses from collapsing onto the same audio segment.
 - **Fuzzy matching threshold.** Default 55 (configurable via `--threshold`). Below this score, a word pair is treated as non-matching. This tolerates Whisper mishearing ("runnin" vs "running") without accepting garbage matches.
 - **Gap interpolation and edge extrapolation.** If lines A and C are matched but B is not, B gets a linearly interpolated timestamp. Unmatched lines before the first match / after the last are extrapolated using the transcript's start and end as virtual anchors. Untagged lines are dropped by many LRC players, so every sung line should get a timestamp as long as at least one line matched.
-- **Library-first, CLI-preserving.** The package exposes a curated public API (`__init__.py` + `__all__`, 15 names) and ships a `py.typed` marker. A reusable `Transcriber` lets a long-running consumer (e.g. a jukebox) load the Whisper model once; `align()` returns structured per-line timestamps (`AlignmentResult`), not just an LRC blob. The CLI is a thin layer over the same building blocks and its behavior is unchanged.
+- **Measured vs. estimated, reported honestly.** `matched` counts every line that has a timestamp, estimated ones included, so it cannot tell a good result from a bad one. `measured` / `estimated` / `word_coverage` can: estimated lines are usually seconds off, and word coverage below 0.70 (`cli.LOW_COVERAGE_THRESHOLD`) triggers a CLI warning. The LRC output is the same either way.
+- **Language from the whole song.** Whisper's own detection looks at the first 30 s only (often an intro) and picks the wrong language on roughly one song in eight on the benchmark; the probability vote over the whole file fixes nearly all of them. An explicit `-l` / `language=` skips it.
+- **Accuracy is measured, not assumed.** `benchmarks/accuracy.py` scores line starts against JamendoLyrics (79 songs, 4 languages). Any change to transcription or alignment should be judged by it. The dataset is cached outside the repo (`~/.cache/syncalong/jamendolyrics/`) because most of its audio is NonCommercial — never commit audio, lyrics, or anything derived from them.
+- **Library-first, CLI-preserving.** The package exposes a curated public API (`__init__.py` + `__all__`, 18 names) and ships a `py.typed` marker. A reusable `Transcriber` lets a long-running consumer (e.g. a jukebox) load the Whisper model once; `align()` returns structured per-line timestamps (`AlignmentResult`), not just an LRC blob. The CLI is a thin layer over the same building blocks and its behavior is unchanged.
 
 ## Commands
 
@@ -57,7 +60,10 @@ python -m build       # sdist + wheel into ./dist
 
 # Run the tool
 syncalong lyrics.txt song.mp3
-syncalong lyrics.txt song.wav -m medium --separate-vocals > output.lrc
+syncalong lyrics.txt song.wav -m small --separate-vocals > output.lrc
+
+# Accuracy benchmark (needs the whisper extra; downloads JamendoLyrics once)
+python benchmarks/accuracy.py --models medium --device cuda
 
 # Remote transcription: run Whisper on a GPU box, keep the client thin
 syncalong-serve --model medium --host 0.0.0.0 --device cuda   # on the GPU box
@@ -70,12 +76,14 @@ syncalong lyrics.txt song.mp3 --server http://gpu-box:8000 > song.lrc
 import syncalong
 from pathlib import Path
 
-tx = syncalong.Transcriber(model_name="base")   # load the model once, reuse it
+tx = syncalong.Transcriber()                    # load the model once (medium), reuse it
 # lyrics: Path → read a file; str → lyrics text; list[LyricLine] → pre-parsed
 res = syncalong.align(Path("lyrics.txt"), "song.mp3", transcriber=tx)
 res.timed_lines         # [(LyricLine, 12.3), ...]   per-line timestamps
 res.lrc                 # "[00:12.30] ..."           formatted LRC document
-res.matched, res.total  # 28, 30
+res.measured, res.sung  # 28, 30   sung lines actually heard in the audio
+res.word_coverage       # 0.93     share of lyric words found (< 0.7 = unreliable)
+res.language            # "en"     language Whisper decoded with
 
 # one-liner when you only want the LRC text:
 lrc = syncalong.align_to_lrc(Path("lyrics.txt"), "song.mp3", transcriber=tx)
@@ -114,7 +122,7 @@ System dependency: `ffmpeg` must be installed wherever Whisper actually runs
   latest git tag — there is **no** hardcoded version in the source. Tag `v0.1.0`
   → version `0.1.0`; commits after a tag → `0.1.1.devN+g<hash>`. `__version__`
   is read at runtime from installed metadata (`importlib.metadata.version`).
-  To release, bump `CHANGELOG.md`, then `git tag -a vX.Y.Z && git push --tags`.
+  To release, give the version its own dated `## [X.Y.Z]` section in `CHANGELOG.md` (plus its compare link at the bottom), then `git tag -a vX.Y.Z && git push --tags`.
 - **CI** (`.github/workflows/ci.yml`, on push/PR): a `quality` job (ruff, black
   `--check`, `pyright src`), a `test` matrix (Python 3.9–3.13), and a strict
   `docs` build. CI is intentionally **torch-free** — the test suite injects a
@@ -123,7 +131,7 @@ System dependency: `ffmpeg` must be installed wherever Whisper actually runs
   keeps CI fast and avoids torch/Python-version flakiness.
 - **Release** (`.github/workflows/release.yml`, on `v*.*.*` tag): builds the
   sdist + wheel, publishes to PyPI via **Trusted Publishing (OIDC)** — no stored
-  token — then creates a GitHub Release with the artifacts attached. PyPI must
+  token — then creates a GitHub Release with the artifacts attached. The release notes are the tagged version's section of `CHANGELOG.md`, extracted (and unwrapped) by `scripts/release_notes.py` in the first build step — a tag with no changelog section fails there, before anything is published. Preview with `python scripts/release_notes.py vX.Y.Z`. PyPI must
   have a trusted publisher configured for this repo + `release.yml` + the `pypi`
   environment.
 - **Docs** are MkDocs Material + mkdocstrings (`mkdocs.yml`, `docs/`), published
@@ -138,7 +146,7 @@ System dependency: `ffmpeg` must be installed wherever Whisper actually runs
 
 ## Testing
 
-Tests are in `tests/test_core.py`. They exercise the text pipeline (parsing, scoring, DP alignment, formatting) and the library API with synthetic `WordTimestamp` data and an injected fake Whisper model — no audio files or real Whisper model needed. Run with `pytest`.
+Tests are in `tests/` (`test_core.py`, `test_language_vote.py`, `test_accuracy_benchmark.py`, `test_release_notes.py`, `test_remote.py`, `test_server.py`). They exercise the text pipeline (parsing, scoring, DP alignment, formatting) and the library API with synthetic `WordTimestamp` data and an injected fake Whisper model — no audio files or real Whisper model needed. Run with `pytest`.
 
 Test classes:
 - `TestParseLyrics` / `TestParseLyricsText` — lyrics file and in-memory text parsing, blank lines, section headers, punctuation, normalization
@@ -148,6 +156,13 @@ Test classes:
 - `TestWordScore` — fuzzy similarity scoring
 - `TestDPAlign` — DP alignment with exact matches, extra transcript words, fuzzy matches, empty inputs
 - `TestAlignLyricsToTranscript` — end-to-end alignment, repeated-chorus monotonicity, gap interpolation, edge extrapolation
+- `TestAlignLines` — per-line `source` / `matched_words`, and that the tuple API is a view of `align_lines()`
+- `TestTranscriptionDetail` — `transcribe_detailed()` language reporting and the `detailed_transcription()` fallback rules (plain duck types, subclasses overriding one method)
+- `TestCliSummary` — the stderr summary lines, the low-coverage warning, and that stdout stays a clean LRC
+- `TestDefaultModel` — every declared model default is `DEFAULT_MODEL`
+- `test_language_vote.py` — window selection, probability averaging, and the vote's wiring in `Transcriber` (no torch)
+- `test_release_notes.py` — the changelog-section extractor (`scripts/release_notes.py`): unwrapping, missing/empty sections, and that every version in the real `CHANGELOG.md` yields notes
+- `test_accuracy_benchmark.py` — the benchmark's metrics, line pairing, download/cache behaviour and CLI on synthetic data (loads `benchmarks/accuracy.py` by path)
 - `TestAlignFacade` — `align()` / `AlignmentResult` end-to-end: all three `lyrics` input forms, prompt toggle, bad-type `TypeError`, and the demucs-missing `ModuleNotFoundError`
 - `TestVocalSeparator` — demucs orchestration with a faked subprocess (vocals path, cleanup registration, failure)
 - `TestResolveAudioPath` — CLI vocal-separation guard and missing-demucs error

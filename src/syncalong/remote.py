@@ -1,6 +1,7 @@
 """Remote transcription client for a syncalong server.
 
-:class:`RemoteTranscriber` implements the same ``transcribe`` interface as
+:class:`RemoteTranscriber` implements the same ``transcribe`` /
+``transcribe_detailed`` interface as
 :class:`syncalong.transcribe.Transcriber`, but performs the work on a remote
 GPU server over HTTP. It uses only the Python standard library, so a thin
 client can ``pip install syncalong`` without pulling in Whisper/PyTorch.
@@ -14,7 +15,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-from syncalong.transcribe import WordTimestamp
+from syncalong.transcribe import Transcription, WordTimestamp
 
 
 def _encode_multipart(
@@ -132,6 +133,44 @@ class RemoteTranscriber:
         Raises:
             RuntimeError: If the server is unreachable or returns an error.
         """
+        return self.transcribe_detailed(
+            audio_path,
+            language=language,
+            initial_prompt=initial_prompt,
+            separate_vocals=separate_vocals,
+        ).words
+
+    # Lets detailed_transcription() tell this delegate from a replacement
+    # (a patch or stub in someone's tests), which must then be the one called.
+    _stock_transcribe = transcribe
+
+    def transcribe_detailed(
+        self,
+        audio_path: Path,
+        *,
+        language: str | None = None,
+        initial_prompt: str | None = None,
+        separate_vocals: bool = False,
+    ) -> Transcription:
+        """Transcribe on the remote server and report the language it used.
+
+        Same arguments as :meth:`transcribe`, which returns just the words of
+        this result. A server older than 2.1 does not report a language; the
+        result then carries the caller's ``language`` (or ``None``).
+
+        Args:
+            audio_path: Audio file to upload (any format the server's ffmpeg
+                can decode).
+            language: BCP-47 language code, or ``None`` to auto-detect.
+            initial_prompt: Text to bias the decoder with (e.g. the lyrics).
+            separate_vocals: Ask the server to isolate vocals (Demucs) first.
+
+        Returns:
+            The word timestamps together with the decoding language.
+
+        Raises:
+            RuntimeError: If the server is unreachable or returns an error.
+        """
         audio_path = Path(audio_path)
         fields: dict[str, str | None] = {
             "language": language,
@@ -157,4 +196,8 @@ class RemoteTranscriber:
             raise RuntimeError(
                 f"could not reach syncalong server at {url}: {exc.reason}"
             ) from exc
-        return [WordTimestamp.from_dict(word) for word in payload["words"]]
+        return Transcription(
+            words=[WordTimestamp.from_dict(word) for word in payload["words"]],
+            language=payload.get("language") or language,
+            language_probability=payload.get("language_probability"),
+        )

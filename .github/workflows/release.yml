@@ -19,6 +19,17 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      # Done first on purpose: a tag whose version has no CHANGELOG.md section
+      # fails here, before anything is built or published.
+      - name: Extract release notes from the changelog
+        env:
+          # Built-in, trusted env var (the pushed tag).
+          TAG: ${{ github.ref_name }}
+        run: python scripts/release_notes.py "$TAG" > "$RUNNER_TEMP/release-notes.md"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}/release-notes.md
       - name: Build sdist and wheel
         run: |
           python -m pip install --upgrade pip build
@@ -62,6 +73,11 @@ jobs:
         with:
           name: dist
           path: dist/
+      # Kept out of dist/, which is what gets published to PyPI.
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+          path: notes/
       - name: Create release and attach artifacts
         env:
           GH_TOKEN: ${{ github.token }}
@@ -72,5 +88,5 @@ jobs:
           gh release create "$TAG" \
             --repo "$GITHUB_REPOSITORY" \
             --title "$TAG" \
-            --notes "syncalong $TAG — see the [changelog](https://github.com/wickeddoc/syncalong/blob/master/CHANGELOG.md) for details." \
+            --notes-file notes/release-notes.md \
             dist/*

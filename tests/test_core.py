@@ -14,15 +14,22 @@ from pathlib import Path
 
 import pytest
 
-from syncalong.align import _dp_align, _word_score, align_lyrics_to_transcript
+from syncalong.align import (
+    _dp_align,
+    _word_score,
+    align_lines,
+    align_lyrics_to_transcript,
+)
 from syncalong.formatter import _seconds_to_lrc, format_lrc
 from syncalong.lyrics import LyricLine, lyrics_prompt, parse_lyrics, parse_lyrics_text
-from syncalong.pipeline import AlignmentResult, align, align_to_lrc
+from syncalong.pipeline import AlignmentResult, align, align_to_lrc, build_result
 from syncalong.textnorm import normalize
 from syncalong.transcribe import (
     Transcriber,
+    Transcription,
     WordTimestamp,
     _build_transcribe_options,
+    detailed_transcription,
 )
 
 # ---------------------------------------------------------------------------
@@ -359,6 +366,117 @@ class TestTranscriber:
         assert cleaned == [Path("/tmp/vocals.wav")]
 
 
+class TestTranscriptionDetail:
+    RESULT = {
+        "language": "de",
+        "segments": [{"words": [{"word": " Hallo", "start": 1.0, "end": 1.5}]}],
+    }
+
+    def test_reports_the_models_language(self):
+        tx = Transcriber(model=_FakeModel(self.RESULT))
+        out = tx.transcribe_detailed(Path("s.mp3"))
+        assert isinstance(out, Transcription)
+        assert [w.word for w in out.words] == ["hallo"]
+        assert (out.language, out.language_probability) == ("de", None)
+
+    def test_callers_language_wins(self):
+        tx = Transcriber(model=_FakeModel(self.RESULT))
+        assert tx.transcribe_detailed(Path("s.mp3"), language="en").language == "en"
+
+    def test_language_unknown_is_none(self):
+        tx = Transcriber(model=_FakeModel({"segments": []}))
+        out = tx.transcribe_detailed(Path("s.mp3"))
+        assert (out.words, out.language) == ([], None)
+
+    def test_transcribe_returns_the_same_words(self):
+        tx = Transcriber(model=_FakeModel(self.RESULT))
+        detailed = tx.transcribe_detailed(Path("s.mp3")).words
+        assert tx.transcribe(Path("s.mp3")) == detailed
+
+    def test_helper_falls_back_to_plain_transcribe(self):
+        class Plain:
+            def transcribe(
+                self,
+                audio_path,
+                *,
+                language=None,
+                initial_prompt=None,
+                separate_vocals=False,
+            ):
+                return [WordTimestamp("hi", "hi", 0.0, 0.5)]
+
+        out = detailed_transcription(Plain(), Path("s.mp3"), language="de")
+        assert out == Transcription([WordTimestamp("hi", "hi", 0.0, 0.5)], "de", None)
+        assert detailed_transcription(Plain(), Path("s.mp3")).language is None
+
+    def test_helper_uses_transcribe_detailed_when_available(self):
+        tx = Transcriber(model=_FakeModel(self.RESULT))
+        assert detailed_transcription(tx, Path("s.mp3")).language == "de"
+
+    def test_subclass_overriding_only_transcribe_is_honoured(self):
+        class Custom(Transcriber):
+            def transcribe(self, audio_path, **kwargs):
+                return [WordTimestamp("mine", "mine", 0.0, 1.0)]
+
+        tx = Custom(model=_FakeModel(self.RESULT))
+        out = detailed_transcription(tx, Path("s.mp3"))
+        assert [w.word for w in out.words] == ["mine"]
+
+    def test_transcribe_patched_on_the_class_is_honoured(self, monkeypatch):
+        def fake(self, audio_path, **kwargs):
+            return [WordTimestamp("patched", "patched", 0.0, 1.0)]
+
+        monkeypatch.setattr(Transcriber, "transcribe", fake)
+        tx = Transcriber(model=_FakeModel(self.RESULT))
+        out = detailed_transcription(tx, Path("s.mp3"))
+        assert [w.word for w in out.words] == ["patched"]
+
+    def test_transcribe_stubbed_on_the_instance_is_honoured(self):
+        tx = Transcriber(model=_FakeModel(self.RESULT))
+        stub = [WordTimestamp("stub", "stub", 0.0, 1.0)]
+        setattr(tx, "transcribe", lambda audio_path, **kwargs: stub)  # noqa: B010
+        assert detailed_transcription(tx, Path("s.mp3")).words == stub
+
+    def test_remote_transcribe_patched_on_the_class_is_honoured(self, monkeypatch):
+        from syncalong.remote import RemoteTranscriber
+
+        def fake(self, audio_path, **kwargs):
+            return [WordTimestamp("remote", "remote", 0.0, 1.0)]
+
+        monkeypatch.setattr(RemoteTranscriber, "transcribe", fake)
+        out = detailed_transcription(RemoteTranscriber("http://x"), Path("s.mp3"))
+        assert [w.word for w in out.words] == ["remote"]
+
+    def test_align_uses_a_mock_patched_transcribe(self):
+        from unittest import mock
+
+        tx = Transcriber(model=_FakeModel({"segments": []}))
+        words = [WordTimestamp("hello", "hello", 1.0, 1.5)]
+        with mock.patch.object(Transcriber, "transcribe", return_value=words) as m:
+            res = align("hello\n", "s.mp3", transcriber=tx)
+        assert m.called
+        assert res.measured == 1
+
+    def test_third_party_class_with_both_methods_gets_detail(self):
+        class Own:
+            def transcribe(self, audio_path, **kwargs):
+                return self.transcribe_detailed(audio_path, **kwargs).words
+
+            def transcribe_detailed(self, audio_path, **kwargs):
+                return Transcription([], "pt", 0.8)
+
+        assert detailed_transcription(Own(), Path("s.mp3")).language == "pt"
+
+    def test_subclass_overriding_only_transcribe_detailed_is_honoured(self):
+        class Custom(Transcriber):
+            def transcribe_detailed(self, audio_path, **kwargs):
+                return Transcription([], "xx", 0.5)
+
+        tx = Custom(model=_FakeModel(self.RESULT))
+        assert detailed_transcription(tx, Path("s.mp3")).language == "xx"
+        assert tx.transcribe(Path("s.mp3")) == []
+
+
 # ---------------------------------------------------------------------------
 # WordTimestamp wire (de)serialization
 # ---------------------------------------------------------------------------
@@ -545,6 +663,61 @@ class TestAlignLyricsToTranscript:
         assert len(result) == 2
         assert result[0][1] == 1.0  # First line starts at "hello"
         assert result[1][1] == 4.0  # Second line starts at "goodbye"
+
+
+class TestAlignLines:
+    LYRICS = "zzzz qqqq\nhello world\n\nxyzzy plugh\ngoodbye moon\nvvvv kkkk\n"
+    TRANSCRIPT = [
+        ("la", 2.0, 2.5),
+        ("hello", 10.0, 10.5),
+        ("world", 11.0, 11.5),
+        ("goodbye", 20.0, 20.5),
+        ("moon", 21.0, 21.5),
+        ("yeah", 29.0, 30.0),
+    ]
+
+    def test_sources_and_matched_words(self):
+        out = align_lines(
+            parse_lyrics_text(self.LYRICS), _make_transcript(self.TRANSCRIPT)
+        )
+        assert [t.source for t in out] == [
+            "extrapolated",
+            "matched",
+            None,
+            "interpolated",
+            "matched",
+            "extrapolated",
+        ]
+        assert [t.matched_words for t in out] == [0, 2, 0, 0, 2, 0]
+        assert out[0].timestamp == pytest.approx(6.0)
+        assert out[1].timestamp == 10.0
+        assert out[2].timestamp is None
+        assert out[3].timestamp == pytest.approx(10.0 + 20.0 / 3)
+        assert out[4].timestamp == 20.0
+        assert out[5].timestamp == pytest.approx(25.0)
+
+    def test_tuple_api_is_a_view_of_align_lines(self):
+        lines = parse_lyrics_text(self.LYRICS)
+        transcript = _make_transcript(self.TRANSCRIPT)
+        assert align_lyrics_to_transcript(lines, transcript) == [
+            (t.line, t.timestamp) for t in align_lines(lines, transcript)
+        ]
+
+    def test_partial_line_counts_only_matched_words(self):
+        out = align_lines(
+            parse_lyrics_text("hello zzzz world\n"),
+            _make_transcript([("hello", 1.0, 1.5), ("world", 2.0, 2.5)]),
+        )
+        assert (out[0].source, out[0].matched_words) == ("matched", 2)
+
+    @pytest.mark.parametrize("words", [[], [("nothing", 1.0, 2.0)]])
+    def test_nothing_matched_leaves_lines_untimed(self, words):
+        out = align_lines(
+            parse_lyrics_text("hello world\ngoodbye moon\n"), _make_transcript(words)
+        )
+        assert [(t.timestamp, t.source, t.matched_words) for t in out] == [
+            (None, None, 0)
+        ] * 2
 
 
 # ---------------------------------------------------------------------------
@@ -768,6 +941,124 @@ class TestCliRemote:
         assert "syncalong[whisper]" in capsys.readouterr().err
 
 
+class TestCliSummary:
+    WARNING = (
+        "WARNING: only 41% of the lyric words were found in the audio; "
+        "the timestamps are probably unreliable."
+    )
+    HINT = "Try another model (-m), an explicit language (-l), or --separate-vocals."
+    DONE = "Done — 30 of 33 sung lines measured, 3 estimated."
+
+    def _result(self, measured=30, estimated=3, sung=33, coverage=0.9):
+        return AlignmentResult(
+            timed_lines=[],
+            lrc="",
+            matched=measured + estimated,
+            total=sung,
+            measured=measured,
+            estimated=estimated,
+            sung=sung,
+            word_coverage=coverage,
+        )
+
+    def _lines(self, result, transcription, language_given=False):
+        from syncalong.cli import _summary_lines
+
+        return _summary_lines(result, transcription, language_given=language_given)
+
+    def test_detected_language_and_counts(self):
+        lines = self._lines(self._result(), Transcription([], "en", 0.97))
+        assert lines == ["Language: en (detected, p=0.97)", self.DONE]
+
+    def test_language_line_variants(self):
+        res = self._result()
+        given = self._lines(res, Transcription([], "en"), language_given=True)
+        assert given[0] == "Language: en (given)"
+        assert self._lines(res, Transcription([], "en"))[0] == "Language: en"
+        assert self._lines(res, Transcription([])) == [self.DONE]
+
+    def test_low_coverage_warns(self):
+        lines = self._lines(self._result(coverage=0.41), Transcription([]))
+        assert lines[1:] == [self.WARNING, self.HINT]
+
+    def test_threshold_is_exclusive(self):
+        assert self._lines(self._result(coverage=0.70), Transcription([])) == [
+            self.DONE
+        ]
+
+    def test_nothing_matched(self):
+        lines = self._lines(self._result(0, 0, 33, 0.0), Transcription([]))
+        assert lines[0] == (
+            "Done — 0 of 33 sung lines measured, 0 estimated, "
+            "33 without a timestamp."
+        )
+        assert lines[1].startswith("WARNING: only 0%")
+
+    def test_no_sung_lines_does_not_warn(self):
+        assert self._lines(self._result(0, 0, 0, 0.0), Transcription([])) == [
+            "Done — 0 of 0 sung lines measured, 0 estimated."
+        ]
+
+    def _run(self, tmp_path, monkeypatch, capsys, words):
+        from syncalong import cli
+
+        lyr = tmp_path / "l.txt"
+        lyr.write_text("hello world\ngoodbye moon\n", encoding="utf-8")
+        aud = tmp_path / "a.mp3"
+        aud.write_bytes(b"\x00")
+
+        class FakeTranscriber:
+            def __init__(self, model_name):
+                pass
+
+            def transcribe_detailed(
+                self,
+                audio_path,
+                *,
+                language=None,
+                initial_prompt=None,
+                separate_vocals=False,
+            ):
+                return Transcription(words, "en", 0.97)
+
+        monkeypatch.setattr(cli, "_whisper_available", lambda: True)
+        monkeypatch.setattr(cli, "Transcriber", FakeTranscriber)
+        cli.main([str(lyr), str(aud)])
+        return capsys.readouterr()
+
+    def test_local_run_prints_summary_and_clean_lrc(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        words = [
+            WordTimestamp("hello", "hello", 1.0, 1.5),
+            WordTimestamp("world", "world", 2.0, 2.5),
+            WordTimestamp("goodbye", "goodbye", 4.0, 4.5),
+            WordTimestamp("moon", "moon", 5.0, 5.5),
+        ]
+        captured = self._run(tmp_path, monkeypatch, capsys, words)
+        assert captured.out == "[00:01.00] hello world\n[00:04.00] goodbye moon\n"
+        assert "Language: en (detected, p=0.97)" in captured.err
+        assert "Done — 2 of 2 sung lines measured, 0 estimated." in captured.err
+        assert "WARNING" not in captured.err
+
+    def test_low_coverage_run_still_writes_lrc_and_exits_zero(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        words = [WordTimestamp("hello", "hello", 1.0, 1.5)]
+        captured = self._run(tmp_path, monkeypatch, capsys, words)
+        assert captured.out.startswith("[00:01.00] hello world\n")
+        assert "WARNING: only 25% of the lyric words" in captured.err
+
+    def test_unmatched_song_writes_untimed_lrc_and_warns(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        words = [WordTimestamp("zzzz", "zzzz", 1.0, 1.5)]
+        captured = self._run(tmp_path, monkeypatch, capsys, words)
+        assert captured.out == "hello world\ngoodbye moon\n"
+        assert "2 without a timestamp." in captured.err
+        assert "WARNING: only 0%" in captured.err
+
+
 class TestServeMain:
     def test_builds_app_and_runs_uvicorn(self, monkeypatch):
         import uvicorn
@@ -816,6 +1107,68 @@ class TestServeMain:
         assert recorded["token"] == "sek"
         assert recorded["allow_sep"] is False
         assert recorded["run"] == (fake_app, "0.0.0.0", 9000)
+
+
+class TestDefaultModel:
+    def test_every_default_is_medium(self):
+        import inspect
+
+        import syncalong.transcribe as tr
+        from syncalong import cli, server
+
+        assert tr.DEFAULT_MODEL == "medium"
+        for func in (
+            tr.Transcriber.__init__,
+            tr.transcribe_audio,
+            align,
+            server.create_app,
+        ):
+            assert inspect.signature(func).parameters["model_name"].default == "medium"
+        assert cli.build_parser().parse_args(["l.txt", "a.mp3"]).model == "medium"
+        assert "(default: medium)" in cli.build_parser().format_help()
+
+    def test_serve_defaults_to_medium(self, monkeypatch):
+        import uvicorn
+
+        import syncalong.server as server
+        import syncalong.transcribe as tr
+        from syncalong import cli
+
+        seen = {}
+
+        class FakeTranscriber:
+            def __init__(self, model_name, *, device=None):
+                seen["model"] = model_name
+
+        monkeypatch.setattr(tr, "Transcriber", FakeTranscriber)
+        monkeypatch.setattr(server, "create_app", lambda *a, **k: object())
+        monkeypatch.setattr(uvicorn, "run", lambda *a, **k: None)
+        cli.serve_main([])
+        assert seen["model"] == "medium"
+
+    def test_remote_mode_note_only_for_a_non_default_model(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        import syncalong.remote as remote
+        from syncalong import cli
+
+        lyr = tmp_path / "l.txt"
+        lyr.write_text("hello\n", encoding="utf-8")
+        aud = tmp_path / "a.mp3"
+        aud.write_bytes(b"\x00")
+
+        class FakeRemote:
+            def __init__(self, base_url, *, token=None, timeout=300.0):
+                pass
+
+            def transcribe(self, *a, **k):
+                return [WordTimestamp("hello", "hello", 1.0, 1.5)]
+
+        monkeypatch.setattr(remote, "RemoteTranscriber", FakeRemote)
+        cli.main([str(lyr), str(aud), "--server", "http://x"])
+        assert "is ignored in remote mode" not in capsys.readouterr().err
+        cli.main([str(lyr), str(aud), "--server", "http://x", "-m", "base"])
+        assert "is ignored in remote mode" in capsys.readouterr().err
 
 
 # ---------------------------------------------------------------------------
@@ -939,6 +1292,48 @@ class TestAlignFacade:
                 separate_vocals=True,
             )
 
+    def _six_line_result(self, **kwargs):
+        words = [
+            {"word": w, "start": s, "end": e} for w, s, e in TestAlignLines.TRANSCRIPT
+        ]
+        model = _FakeModel({"segments": [{"words": words}], "language": "fr"})
+        return align(
+            TestAlignLines.LYRICS,
+            "s.mp3",
+            transcriber=Transcriber(model=model),
+            **kwargs,
+        )
+
+    def test_result_separates_measured_from_estimated(self):
+        res = self._six_line_result()
+        assert (res.sung, res.measured, res.estimated) == (5, 2, 3)
+        assert res.word_coverage == pytest.approx(0.4)
+        assert (res.matched, res.total) == (5, 6)  # unchanged meaning
+        assert [t.source for t in res.lines] == [
+            "extrapolated",
+            "matched",
+            None,
+            "interpolated",
+            "matched",
+            "extrapolated",
+        ]
+        assert res.timed_lines == [(t.line, t.timestamp) for t in res.lines]
+
+    def test_result_reports_language(self):
+        assert self._six_line_result().language == "fr"
+        assert self._six_line_result(language="en").language == "en"
+
+    def test_old_constructor_still_works(self):
+        res = AlignmentResult(timed_lines=[], lrc="", matched=0, total=0)
+        assert (res.lines, res.measured, res.estimated, res.sung) == ([], 0, 0, 0)
+        assert (res.word_coverage, res.language) == (0.0, None)
+
+    def test_build_result_without_words_has_zero_coverage(self):
+        assert build_result([]).word_coverage == 0.0
+        header_only = align_lines(parse_lyrics_text("[Chorus]\n\n"), [])
+        res = build_result(header_only)
+        assert (res.sung, res.word_coverage, res.total) == (0, 0.0, 2)
+
     def test_forwards_separate_vocals_to_transcriber(self):
         captured = {}
 
@@ -980,9 +1375,17 @@ class TestPublicAPI:
             "format_lrc",
             "separate",
             "__version__",
+            "TimedLine",
+            "align_lines",
+            "Transcription",
         ]:
             assert name in syncalong.__all__, f"{name} missing from __all__"
             assert hasattr(syncalong, name), f"{name} not importable"
+
+    def test_all_has_eighteen_names(self):
+        import syncalong
+
+        assert len(syncalong.__all__) == 18
 
     def test_importing_syncalong_does_not_load_whisper(self):
         import subprocess

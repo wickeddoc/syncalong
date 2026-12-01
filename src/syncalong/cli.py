@@ -8,10 +8,18 @@ import os
 import sys
 from pathlib import Path
 
-from syncalong.align import align_lyrics_to_transcript
-from syncalong.formatter import format_lrc
+from syncalong.align import align_lines
 from syncalong.lyrics import lyrics_prompt, parse_lyrics
-from syncalong.transcribe import transcribe_audio
+from syncalong.pipeline import AlignmentResult, build_result
+from syncalong.transcribe import (
+    DEFAULT_MODEL,
+    Transcriber,
+    Transcription,
+    detailed_transcription,
+)
+
+LOW_COVERAGE_THRESHOLD = 0.70
+"""Word coverage below which the CLI warns that the result is unreliable."""
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -43,13 +51,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "-m",
         "--model",
-        default="base",
+        default=DEFAULT_MODEL,
         metavar="MODEL",
         help=(
             "Whisper model name: tiny, base, small, medium, large, turbo, "
-            "or a variant like small.en (English-only, often more accurate "
-            "for English) or large-v3. Larger = more accurate but slower. "
-            "(default: base)"
+            "or a variant like small.en (English-only) or large-v3. "
+            "medium times lines best; small is the faster choice on CPU. "
+            f"(default: {DEFAULT_MODEL})"
         ),
     )
     parser.add_argument(
@@ -153,6 +161,57 @@ def resolve_audio_path(audio: Path, separate_vocals: bool) -> Path:
     return separate(audio)
 
 
+def _summary_lines(
+    result: AlignmentResult,
+    transcription: Transcription,
+    *,
+    language_given: bool,
+) -> list[str]:
+    """Build the end-of-run summary printed on stderr.
+
+    Args:
+        result: The alignment outcome.
+        transcription: The transcription the alignment was built from.
+        language_given: Whether the user named the language with ``-l``.
+
+    Returns:
+        The summary lines in order: the language used (when known), the
+        measured/estimated line counts, and a two-line warning when too few
+        lyric words were found in the audio.
+    """
+    lines: list[str] = []
+
+    language = transcription.language
+    if language is not None:
+        if language_given:
+            lines.append(f"Language: {language} (given)")
+        elif transcription.language_probability is not None:
+            probability = transcription.language_probability
+            lines.append(f"Language: {language} (detected, p={probability:.2f})")
+        else:
+            lines.append(f"Language: {language}")
+
+    done = (
+        f"Done — {result.measured} of {result.sung} sung lines measured, "
+        f"{result.estimated} estimated"
+    )
+    untimed = result.sung - result.measured - result.estimated
+    if untimed > 0:
+        done += f", {untimed} without a timestamp"
+    lines.append(done + ".")
+
+    if result.sung > 0 and result.word_coverage < LOW_COVERAGE_THRESHOLD:
+        lines.append(
+            f"WARNING: only {result.word_coverage:.0%} of the lyric words were "
+            "found in the audio; the timestamps are probably unreliable."
+        )
+        lines.append(
+            "Try another model (-m), an explicit language (-l), "
+            "or --separate-vocals."
+        )
+    return lines
+
+
 def main(argv: list[str] | None = None) -> None:
     """Parse arguments and run the full align-to-LRC pipeline.
 
@@ -183,7 +242,7 @@ def main(argv: list[str] | None = None) -> None:
 
     # --- Transcribe (remote server or local Whisper) -----------------------
     if server:
-        if args.model != "base":
+        if args.model != DEFAULT_MODEL:
             print(
                 "note: -m/--model is ignored in remote mode; the server "
                 "chooses the model.",
@@ -194,7 +253,8 @@ def main(argv: list[str] | None = None) -> None:
 
         transcriber = RemoteTranscriber(server, token=token)
         try:
-            word_timestamps = transcriber.transcribe(
+            transcription = detailed_transcription(
+                transcriber,
                 args.audio,
                 language=args.language,
                 initial_prompt=prompt,
@@ -218,12 +278,12 @@ def main(argv: list[str] | None = None) -> None:
             "(this may take a while on CPU)",
             file=sys.stderr,
         )
-        word_timestamps = transcribe_audio(
+        transcription = Transcriber(args.model).transcribe_detailed(
             audio_path,
-            model_name=args.model,
             language=args.language,
             initial_prompt=prompt,
         )
+    word_timestamps = transcription.words
     if not word_timestamps:
         print("ERROR: Whisper returned no words.", file=sys.stderr)
         sys.exit(1)
@@ -235,20 +295,15 @@ def main(argv: list[str] | None = None) -> None:
 
     # --- Align lyrics to transcript ----------------------------------------
     print("Aligning lyrics …", file=sys.stderr)
-    timed_lines = align_lyrics_to_transcript(
-        lyric_lines,
-        word_timestamps,
-        threshold=args.threshold,
-    )
+    lines = align_lines(lyric_lines, word_timestamps, threshold=args.threshold)
+    result = build_result(lines, language=transcription.language)
 
     # --- Output LRC --------------------------------------------------------
-    lrc = format_lrc(timed_lines)
-    sys.stdout.write(lrc)
-    print(
-        f"\nDone — {sum(1 for _, t in timed_lines if t is not None)}"
-        f"/{len(timed_lines)} lines matched.",
-        file=sys.stderr,
+    sys.stdout.write(result.lrc)
+    summary = _summary_lines(
+        result, transcription, language_given=args.language is not None
     )
+    print("\n" + "\n".join(summary), file=sys.stderr)
 
 
 def serve_main(argv: list[str] | None = None) -> None:
@@ -277,7 +332,10 @@ def serve_main(argv: list[str] | None = None) -> None:
         description="Serve Whisper transcription over HTTP for syncalong clients.",
     )
     parser.add_argument(
-        "-m", "--model", default="base", help="Whisper model name (default: base)."
+        "-m",
+        "--model",
+        default=DEFAULT_MODEL,
+        help=f"Whisper model name (default: {DEFAULT_MODEL}).",
     )
     parser.add_argument(
         "--host", default="127.0.0.1", help="Bind address (default: 127.0.0.1)."

@@ -96,19 +96,20 @@ Save to a file:
 syncalong song.txt song.mp3 > song.lrc
 ```
 
-Use a larger Whisper model for better accuracy:
+The default Whisper model is `medium`. Without a GPU, pick a smaller, faster
+one:
 
 ```bash
-syncalong song.txt song.wav -m medium
+syncalong song.txt song.wav -m small
 ```
 
-Isolate vocals first (recommended for studio tracks):
+Isolate vocals first (worth trying when a track aligns poorly):
 
 ```bash
 syncalong song.txt song.flac --separate-vocals
 ```
 
-Specify language (skips auto-detection):
+Specify the language (otherwise it is detected from the whole song):
 
 ```bash
 syncalong lied.txt lied.mp3 -l de
@@ -118,8 +119,8 @@ syncalong lied.txt lied.mp3 -l de
 
 | Flag | Description | Default |
 |---|---|---|
-| `-m, --model` | Whisper model: `tiny`, `base`, `small`, `medium`, `large`, `turbo`, or variants like `small.en` (English-only) and `large-v3`. | `base` |
-| `-l, --language` | Language code (e.g. `en`, `de`, `ja`). Auto-detected if omitted. | auto |
+| `-m, --model` | Whisper model: `tiny`, `base`, `small`, `medium`, `large`, `turbo`, or variants like `small.en` (English-only) and `large-v3`. | `medium` |
+| `-l, --language` | Language code (e.g. `en`, `de`, `ja`). Detected from the whole song if omitted. | auto |
 | `--separate-vocals` | Run Demucs to isolate vocals before transcription. | off |
 | `--no-lyrics-prompt` | Don't feed the lyrics to Whisper as a decoding prompt. | off |
 | `--threshold` | Minimum fuzzy-match score (0–100) to accept a word alignment. | 55 |
@@ -163,14 +164,20 @@ model is actually loaded.
 import syncalong
 from pathlib import Path
 
-tx = syncalong.Transcriber(model_name="base")   # load the model once
+tx = syncalong.Transcriber()                    # load the model once (medium)
 
 res = syncalong.align(Path("lyrics.txt"), "song.mp3", transcriber=tx)
 
 print(res.lrc)            # the LRC document, as a string
 res.timed_lines           # [(LyricLine, 12.3), (LyricLine, None), ...]
-res.matched, res.total    # e.g. (28, 30) — lines that got a timestamp / all lines
+res.measured, res.sung    # e.g. (28, 30) — sung lines actually heard in the audio
+res.word_coverage         # e.g. 0.93 — share of lyric words found; < 0.7 is a red flag
+res.language              # e.g. "en" — the language Whisper decoded with
 ```
+
+A line is **measured** when its own words were found in the audio; the other
+sung lines are **estimated** from their neighbours and are often seconds off.
+`res.lines` has the per-line detail (`source`, `matched_words`).
 
 `align()` accepts `lyrics` as a `pathlib.Path` (read from a file), a `str` of
 lyrics text, or a pre-parsed `list[LyricLine]`; `audio` is a path (`str` or
@@ -211,11 +218,13 @@ res = syncalong.align(text, "song.mp3", transcriber=tx)
 ## How it works
 
 1. **Transcribe** — Whisper runs on the audio file with `word_timestamps=True`,
-   producing a list of `(word, start_time, end_time)` tuples. The beginning of
-   your lyrics is passed to the decoder as an `initial_prompt` to bias it
-   toward the correct words (disable with `--no-lyrics-prompt`), and
-   conditioning on previously decoded text is turned off to avoid the
-   repetition loops Whisper is prone to on music.
+   producing a list of `(word, start_time, end_time)` tuples. Unless you name
+   the language, it is detected from the **whole song** (Whisper's own
+   detection only hears the first 30 seconds — often an intro). The beginning
+   of your lyrics is passed to the decoder as an `initial_prompt` to bias the
+   first 30 seconds toward the correct words (disable with
+   `--no-lyrics-prompt`), and conditioning on previously decoded text is
+   turned off to avoid the repetition loops Whisper is prone to on music.
 
 2. **Normalize** — Both the lyrics and the transcript are lowercased and
    stripped of punctuation so that matching is case/punctuation-insensitive.
@@ -229,20 +238,28 @@ res = syncalong.align(text, "song.mp3", transcriber=tx)
    matched word. Small gaps between matched lines are filled with linear
    interpolation, and unmatched lines before the first match or after the
    last one are extrapolated from the transcript's start and end times, so
-   every sung line gets a tag.
+   every sung line gets a tag. The summary tells you how many lines were
+   measured and how many only estimated.
 
 5. **Format** — The timed lines are printed in LRC format to stdout.
 
 ## Tips for best results
 
-- **Use `--separate-vocals`** on any track with significant instrumentation.
-- **Bump up the model size** (`-m small` or `-m medium`) if alignment is poor.
-  For English songs the `.en` variants (`-m small.en`) are often more
-  accurate at the same speed. The `large` model is the most accurate but is
-  slow without a GPU; `turbo` is a good speed/quality compromise.
+- **Read the summary.** syncalong ends with a line such as
+  `Done — 30 of 33 sung lines measured, 3 estimated.` Measured lines were heard
+  in the audio; estimated ones are interpolated and often seconds off. A
+  warning follows when fewer than 70% of the lyric words were found.
 - **Check your lyrics** — extra or missing words relative to the actual
   performance will reduce alignment quality. The closer the lyrics match
   what's actually sung, the better.
+- **Pick the model for your hardware.** `medium` (the default) places lines
+  most precisely. Without a GPU, `-m small` is much faster and still solid.
+  `turbo` is fast on a GPU and breaks the fewest songs, but places lines about
+  a third of a second early. See the
+  [benchmarks](https://syncalong.readthedocs.io/en/latest/benchmarks/).
+- **Name the language** (`-l de`) if the summary shows the wrong one.
+- **`--separate-vocals`** is worth a try when a track aligns poorly; it helps
+  some songs and hurts others, so compare the results.
 - **GPU acceleration** — if you have a CUDA-capable GPU and PyTorch is
   installed with CUDA support, Whisper will use it automatically.
 

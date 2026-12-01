@@ -16,21 +16,22 @@ from typing import Any, Optional
 
 from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
 
-from syncalong.transcribe import Transcriber
+from syncalong.transcribe import DEFAULT_MODEL, Transcriber, detailed_transcription
 
 
 def create_app(
     transcriber: Any = None,
     *,
     token: str | None = None,
-    model_name: str = "base",
+    model_name: str = DEFAULT_MODEL,
     device: str | None = None,
     allow_vocal_separation: bool = True,
 ) -> FastAPI:
     """Build the FastAPI transcription application.
 
     Args:
-        transcriber: A preloaded object implementing ``transcribe(...)``. When
+        transcriber: A preloaded object implementing ``transcribe(...)`` (and
+            optionally ``transcribe_detailed(...)``). When
             ``None``, a :class:`~syncalong.transcribe.Transcriber` is built
             lazily on the first request from ``model_name`` / ``device`` (or the
             ``SYNCALONG_MODEL`` / ``SYNCALONG_DEVICE`` env vars). Injecting a
@@ -87,7 +88,11 @@ def create_app(
         separate_vocals: bool = Form(False),
         authorization: Optional[str] = Header(None),  # noqa: UP045
     ) -> dict[str, Any]:
-        """Transcribe an uploaded audio file into word timestamps."""
+        """Transcribe an uploaded audio file into word timestamps.
+
+        The response also carries the decoding ``language`` and, when it was
+        detected, its ``language_probability`` (both ``null`` when unknown).
+        """
         _check_auth(authorization)
         if separate_vocals and not allow_vocal_separation:
             raise HTTPException(
@@ -99,7 +104,8 @@ def create_app(
             tmp.write(data)
             tmp_path = Path(tmp.name)
         try:
-            words = _get_transcriber().transcribe(
+            transcription = detailed_transcription(
+                _get_transcriber(),
                 tmp_path,
                 language=language,
                 initial_prompt=initial_prompt,
@@ -110,8 +116,10 @@ def create_app(
         finally:
             tmp_path.unlink(missing_ok=True)
         return {
-            "words": [word.to_dict() for word in words],
+            "words": [word.to_dict() for word in transcription.words],
             "model": getattr(state["transcriber"], "model_name", None),
+            "language": transcription.language,
+            "language_probability": transcription.language_probability,
         }
 
     return app

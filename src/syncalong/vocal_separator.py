@@ -1,8 +1,9 @@
 """Optional vocal isolation using Meta's Demucs.
 
-Separating vocals from the instrumental track dramatically improves
-alignment accuracy on studio recordings where background music would
-otherwise confuse the speech model.
+Separating vocals from the instrumental track can help the speech model on
+dense mixes where the accompaniment buries the voice. It is not a universal
+win, and it costs a second heavy processing stage: measure its effect with
+``benchmarks/accuracy.py --separate-vocals`` rather than assuming it.
 
 The stems Demucs produces are large full-length WAVs written to a temp
 directory; callers that outlive a single run (e.g. the transcription

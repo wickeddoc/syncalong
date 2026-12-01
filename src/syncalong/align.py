@@ -11,7 +11,9 @@ typical song (< 600 words each) this takes a few milliseconds.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from functools import cache
+from typing import Literal
 
 from syncalong.lyrics import LyricLine
 from syncalong.transcribe import WordTimestamp
@@ -149,25 +151,57 @@ def _dp_align(
 # ---------------------------------------------------------------------------
 
 
-def align_lyrics_to_transcript(
+LineSource = Literal["matched", "interpolated", "extrapolated"]
+"""Where a line's timestamp came from.
+
+``"matched"`` means it was measured: the start of the line's first word that
+paired with a transcript word. ``"interpolated"`` and ``"extrapolated"`` are
+estimates derived from neighbouring measured lines, and are much less reliable.
+"""
+
+
+@dataclass(frozen=True)
+class TimedLine:
+    """One lyric line with its timestamp and how that timestamp was obtained.
+
+    Attributes:
+        line: The lyric line.
+        timestamp: Start time in seconds; ``None`` for blank lines, or when
+            nothing in the song could be matched.
+        source: How ``timestamp`` was obtained (see :data:`LineSource`);
+            ``None`` exactly when ``timestamp`` is ``None``.
+        matched_words: Number of this line's words that were paired with a
+            transcript word.
+    """
+
+    line: LyricLine
+    timestamp: float | None
+    source: LineSource | None
+    matched_words: int
+
+
+def align_lines(
     lyric_lines: list[LyricLine],
     transcript: list[WordTimestamp],
     *,
     threshold: float = 55.0,
-) -> list[tuple[LyricLine, float | None]]:
-    """Align parsed lyrics to a word-level transcript.
+) -> list[TimedLine]:
+    """Align parsed lyrics to a word-level transcript, with per-line detail.
 
     Args:
         lyric_lines: Parsed lyrics (from
             :func:`~syncalong.lyrics.parse_lyrics`).
         transcript: Word timestamps (from
-            :func:`~syncalong.transcribe.transcribe_audio`).
+            :meth:`~syncalong.transcribe.Transcriber.transcribe`).
         threshold: Minimum fuzzy score (0–100) to accept a match.
 
     Returns:
-        One ``(LyricLine, timestamp_or_None)`` pair per lyric line. The
-        timestamp (seconds) is the start time of the first matched word in the
-        line, or ``None`` if no word in the line could be aligned.
+        One :class:`TimedLine` per lyric line, in order. A line whose own
+        words matched is timed from its first matched word
+        (``source="matched"``); other sung lines get an estimate
+        (``"interpolated"`` between two matched lines, ``"extrapolated"``
+        before the first or after the last) as long as at least one line
+        matched.
     """
     # Flatten all lyric words into a single ordered list, keeping a back-
     # reference so we can map results back to lines.
@@ -184,17 +218,22 @@ def align_lyrics_to_transcript(
 
     # For each lyric line, find the earliest matched word's timestamp
     line_timestamps: dict[int, float] = {}
+    matched_words: dict[int, int] = {}
     for flat_idx, trans_idx in sorted(mapping.items()):
         li = word_to_line[flat_idx]
         ts = transcript[trans_idx].start
         if li not in line_timestamps:
             line_timestamps[li] = ts
+        matched_words[li] = matched_words.get(li, 0) + 1
 
     # Interpolate timestamps for unmatched non-blank lines that sit between
     # two matched lines — gives a rough estimate rather than leaving gaps.
+    sources: dict[int, LineSource] = dict.fromkeys(line_timestamps, "matched")
     matched_indices = sorted(line_timestamps.keys())
     if matched_indices:
         _interpolate_gaps(lyric_lines, line_timestamps, matched_indices)
+        for li in line_timestamps.keys() - sources.keys():
+            sources[li] = "interpolated"
         _extrapolate_edges(
             lyric_lines,
             line_timestamps,
@@ -202,8 +241,45 @@ def align_lyrics_to_transcript(
             t_min=transcript[0].start,
             t_max=transcript[-1].end,
         )
+        for li in line_timestamps.keys() - sources.keys():
+            sources[li] = "extrapolated"
 
-    return [(line, line_timestamps.get(i)) for i, line in enumerate(lyric_lines)]
+    return [
+        TimedLine(
+            line=line,
+            timestamp=line_timestamps.get(i),
+            source=sources.get(i),
+            matched_words=matched_words.get(i, 0),
+        )
+        for i, line in enumerate(lyric_lines)
+    ]
+
+
+def align_lyrics_to_transcript(
+    lyric_lines: list[LyricLine],
+    transcript: list[WordTimestamp],
+    *,
+    threshold: float = 55.0,
+) -> list[tuple[LyricLine, float | None]]:
+    """Align parsed lyrics to a word-level transcript.
+
+    A view of :func:`align_lines` that keeps only each line's timestamp.
+
+    Args:
+        lyric_lines: Parsed lyrics (from
+            :func:`~syncalong.lyrics.parse_lyrics`).
+        transcript: Word timestamps (from
+            :func:`~syncalong.transcribe.transcribe_audio`).
+        threshold: Minimum fuzzy score (0–100) to accept a match.
+
+    Returns:
+        One ``(LyricLine, timestamp_or_None)`` pair per lyric line. The
+        timestamp (seconds) is the start time of the first matched word in the
+        line, an estimate interpolated or extrapolated from neighbouring
+        matched lines, or ``None`` if nothing in the song could be aligned.
+    """
+    timed = align_lines(lyric_lines, transcript, threshold=threshold)
+    return [(t.line, t.timestamp) for t in timed]
 
 
 def _interpolate_gaps(
