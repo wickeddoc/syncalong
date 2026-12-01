@@ -122,7 +122,7 @@ System dependency: `ffmpeg` must be installed wherever Whisper actually runs
   latest git tag — there is **no** hardcoded version in the source. Tag `v0.1.0`
   → version `0.1.0`; commits after a tag → `0.1.1.devN+g<hash>`. `__version__`
   is read at runtime from installed metadata (`importlib.metadata.version`).
-  To release, bump `CHANGELOG.md`, then `git tag -a vX.Y.Z && git push --tags`.
+  To release, give the version its own dated `## [X.Y.Z]` section in `CHANGELOG.md` (plus its compare link at the bottom), then `git tag -a vX.Y.Z && git push --tags`.
 - **CI** (`.github/workflows/ci.yml`, on push/PR): a `quality` job (ruff, black
   `--check`, `pyright src`), a `test` matrix (Python 3.9–3.13), and a strict
   `docs` build. CI is intentionally **torch-free** — the test suite injects a
@@ -131,7 +131,7 @@ System dependency: `ffmpeg` must be installed wherever Whisper actually runs
   keeps CI fast and avoids torch/Python-version flakiness.
 - **Release** (`.github/workflows/release.yml`, on `v*.*.*` tag): builds the
   sdist + wheel, publishes to PyPI via **Trusted Publishing (OIDC)** — no stored
-  token — then creates a GitHub Release with the artifacts attached. PyPI must
+  token — then creates a GitHub Release with the artifacts attached. The release notes are the tagged version's section of `CHANGELOG.md`, extracted (and unwrapped) by `scripts/release_notes.py` in the first build step — a tag with no changelog section fails there, before anything is published. Preview with `python scripts/release_notes.py vX.Y.Z`. PyPI must
   have a trusted publisher configured for this repo + `release.yml` + the `pypi`
   environment.
 - **Docs** are MkDocs Material + mkdocstrings (`mkdocs.yml`, `docs/`), published
@@ -146,7 +146,7 @@ System dependency: `ffmpeg` must be installed wherever Whisper actually runs
 
 ## Testing
 
-Tests are in `tests/` (`test_core.py`, `test_language_vote.py`, `test_accuracy_benchmark.py`, `test_remote.py`, `test_server.py`). They exercise the text pipeline (parsing, scoring, DP alignment, formatting) and the library API with synthetic `WordTimestamp` data and an injected fake Whisper model — no audio files or real Whisper model needed. Run with `pytest`.
+Tests are in `tests/` (`test_core.py`, `test_language_vote.py`, `test_accuracy_benchmark.py`, `test_release_notes.py`, `test_remote.py`, `test_server.py`). They exercise the text pipeline (parsing, scoring, DP alignment, formatting) and the library API with synthetic `WordTimestamp` data and an injected fake Whisper model — no audio files or real Whisper model needed. Run with `pytest`.
 
 Test classes:
 - `TestParseLyrics` / `TestParseLyricsText` — lyrics file and in-memory text parsing, blank lines, section headers, punctuation, normalization
@@ -161,6 +161,7 @@ Test classes:
 - `TestCliSummary` — the stderr summary lines, the low-coverage warning, and that stdout stays a clean LRC
 - `TestDefaultModel` — every declared model default is `DEFAULT_MODEL`
 - `test_language_vote.py` — window selection, probability averaging, and the vote's wiring in `Transcriber` (no torch)
+- `test_release_notes.py` — the changelog-section extractor (`scripts/release_notes.py`): unwrapping, missing/empty sections, and that every version in the real `CHANGELOG.md` yields notes
 - `test_accuracy_benchmark.py` — the benchmark's metrics, line pairing, download/cache behaviour and CLI on synthetic data (loads `benchmarks/accuracy.py` by path)
 - `TestAlignFacade` — `align()` / `AlignmentResult` end-to-end: all three `lyrics` input forms, prompt toggle, bad-type `TypeError`, and the demucs-missing `ModuleNotFoundError`
 - `TestVocalSeparator` — demucs orchestration with a faked subprocess (vocals path, cleanup registration, failure)

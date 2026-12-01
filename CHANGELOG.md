@@ -6,12 +6,28 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [2.1.0] — unreleased
+## [2.1.0] — 2026-12-01
 
 The 2.1 release is about **reliability**: syncalong can now measure its own
 accuracy, no longer mis-detects the language of songs with an intro, and tells
 you honestly which lines it actually heard. Alignment itself is unchanged — the
 same transcript still produces the same timestamps.
+
+### Upgrading from 2.0
+
+No code changes are required: every 2.0 call keeps working, and 2.0 clients and
+servers interoperate with 2.1 ones. Three things behave differently:
+
+- **The first run downloads the `medium` model (about 1.5 GB)** and runs slower
+  than before, especially on a CPU. Pass `-m base` (or `model_name="base"`) to
+  keep the old model, or `-m small` as a faster middle ground. A server started
+  as `syncalong-serve` without `-m` now loads `medium` too.
+- **The CLI's closing line on stderr reads differently** (see *Changed*). If a
+  script parses `N/M lines matched`, update it — or better, use the library's
+  `measured` and `word_coverage`.
+- **Songs may come out in a different language than before** — the one they are
+  actually sung in. Whole-song detection replaces Whisper's first-30-seconds
+  guess; pass `-l` to pin a language as before.
 
 ### Added
 
@@ -37,6 +53,10 @@ same transcript still produces the same timestamps.
   in the audio, the CLI warns on stderr that the timestamps are probably
   unreliable and names the remedies. The LRC is still written and the exit
   code stays 0. The library never prints; read `word_coverage`.
+- **Release notes on GitHub.** Each GitHub Release now lists that version's
+  changes: the release workflow publishes this file's section for the tagged
+  version as the release notes (`scripts/release_notes.py`), and refuses to
+  release a tag that has no section here.
 
 ### Changed
 
@@ -177,7 +197,8 @@ First public release — the initial version published to PyPI.
 Initial development tag — never published to PyPI. The feature set above was
 first released publicly as 1.0.0.
 
-[Unreleased]: https://github.com/wickeddoc/syncalong/compare/v2.0.1...HEAD
+[Unreleased]: https://github.com/wickeddoc/syncalong/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/wickeddoc/syncalong/compare/v2.0.1...v2.1.0
 [2.0.1]: https://github.com/wickeddoc/syncalong/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/wickeddoc/syncalong/compare/v1.0.0...v2.0.0
 [1.0.0]: https://github.com/wickeddoc/syncalong/compare/v0.1.0...v1.0.0
