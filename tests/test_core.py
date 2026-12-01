@@ -14,7 +14,12 @@ from pathlib import Path
 
 import pytest
 
-from syncalong.align import _dp_align, _word_score, align_lyrics_to_transcript
+from syncalong.align import (
+    _dp_align,
+    _word_score,
+    align_lines,
+    align_lyrics_to_transcript,
+)
 from syncalong.formatter import _seconds_to_lrc, format_lrc
 from syncalong.lyrics import LyricLine, lyrics_prompt, parse_lyrics, parse_lyrics_text
 from syncalong.pipeline import AlignmentResult, align, align_to_lrc
@@ -545,6 +550,61 @@ class TestAlignLyricsToTranscript:
         assert len(result) == 2
         assert result[0][1] == 1.0  # First line starts at "hello"
         assert result[1][1] == 4.0  # Second line starts at "goodbye"
+
+
+class TestAlignLines:
+    LYRICS = "zzzz qqqq\nhello world\n\nxyzzy plugh\ngoodbye moon\nvvvv kkkk\n"
+    TRANSCRIPT = [
+        ("la", 2.0, 2.5),
+        ("hello", 10.0, 10.5),
+        ("world", 11.0, 11.5),
+        ("goodbye", 20.0, 20.5),
+        ("moon", 21.0, 21.5),
+        ("yeah", 29.0, 30.0),
+    ]
+
+    def test_sources_and_matched_words(self):
+        out = align_lines(
+            parse_lyrics_text(self.LYRICS), _make_transcript(self.TRANSCRIPT)
+        )
+        assert [t.source for t in out] == [
+            "extrapolated",
+            "matched",
+            None,
+            "interpolated",
+            "matched",
+            "extrapolated",
+        ]
+        assert [t.matched_words for t in out] == [0, 2, 0, 0, 2, 0]
+        assert out[0].timestamp == pytest.approx(6.0)
+        assert out[1].timestamp == 10.0
+        assert out[2].timestamp is None
+        assert out[3].timestamp == pytest.approx(10.0 + 20.0 / 3)
+        assert out[4].timestamp == 20.0
+        assert out[5].timestamp == pytest.approx(25.0)
+
+    def test_tuple_api_is_a_view_of_align_lines(self):
+        lines = parse_lyrics_text(self.LYRICS)
+        transcript = _make_transcript(self.TRANSCRIPT)
+        assert align_lyrics_to_transcript(lines, transcript) == [
+            (t.line, t.timestamp) for t in align_lines(lines, transcript)
+        ]
+
+    def test_partial_line_counts_only_matched_words(self):
+        out = align_lines(
+            parse_lyrics_text("hello zzzz world\n"),
+            _make_transcript([("hello", 1.0, 1.5), ("world", 2.0, 2.5)]),
+        )
+        assert (out[0].source, out[0].matched_words) == ("matched", 2)
+
+    @pytest.mark.parametrize("words", [[], [("nothing", 1.0, 2.0)]])
+    def test_nothing_matched_leaves_lines_untimed(self, words):
+        out = align_lines(
+            parse_lyrics_text("hello world\ngoodbye moon\n"), _make_transcript(words)
+        )
+        assert [(t.timestamp, t.source, t.matched_words) for t in out] == [
+            (None, None, 0)
+        ] * 2
 
 
 # ---------------------------------------------------------------------------
