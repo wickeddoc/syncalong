@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "syncalong"
 description = "Forced-alignment library and CLI that timestamps lyrics against an audio file, exporting LRC"
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "wickeddoc", email = "doc@foobar.lu" }]
@@ -28,8 +28,6 @@ classifiers = [
     "Intended Audience :: End Users/Desktop",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.9",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -100,7 +98,7 @@ fallback_version = "0.0.0"
 
 [tool.ruff]
 line-length = 88
-target-version = "py39"
+target-version = "py311"
 src = ["src", "tests"]
 
 [tool.ruff.lint]
@@ -125,7 +123,7 @@ convention = "google"
 
 [tool.black]
 line-length = 88
-target-version = ["py39"]
+target-version = ["py311"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -133,5 +131,5 @@ addopts = "-ra"
 
 [tool.pyright]
 include = ["src"]
-pythonVersion = "3.9"
+pythonVersion = "3.11"
 typeCheckingMode = "standard"

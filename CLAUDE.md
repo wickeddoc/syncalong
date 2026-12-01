@@ -124,7 +124,7 @@ System dependency: `ffmpeg` must be installed wherever Whisper actually runs
   is read at runtime from installed metadata (`importlib.metadata.version`).
   To release, give the version its own dated `## [X.Y.Z]` section in `CHANGELOG.md` (plus its compare link at the bottom), then `git tag -a vX.Y.Z && git push --tags`.
 - **CI** (`.github/workflows/ci.yml`, on push/PR): a `quality` job (ruff, black
-  `--check`, `pyright src`), a `test` matrix (Python 3.9–3.13), and a strict
+  `--check`, `pyright src`), a `test` matrix (Python 3.11–3.13), and a strict
   `docs` build. CI is intentionally **torch-free** — the test suite injects a
   fake Whisper model, and pyright resolves everything except the lazy
   `import whisper` (which carries a `# type: ignore[import-not-found]`). This
@@ -172,7 +172,7 @@ Test classes:
 
 ## Code Conventions
 
-- Python 3.9+ with `from __future__ import annotations` for modern type hints.
+- Python **3.11+** (the minimum since 2.1; `requires-python`, ruff/black `target-version` and pyright `pythonVersion` all say 3.11). **3.13 is the reference version** — Debian stable's Python — used by CI's lint/docs jobs, the release build and ReadTheDocs. Modules keep `from __future__ import annotations`.
 - Dataclasses for structured data (`LyricLine`, `WordTimestamp`).
 - Text normalization lives in `textnorm.py` and is shared by `lyrics.py` and `transcribe.py` — never reimplement it locally; both sides must normalize identically.
 - Status/progress messages go to stderr; only LRC output goes to stdout.
