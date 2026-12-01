@@ -22,7 +22,7 @@ from syncalong.align import (
 )
 from syncalong.formatter import _seconds_to_lrc, format_lrc
 from syncalong.lyrics import LyricLine, lyrics_prompt, parse_lyrics, parse_lyrics_text
-from syncalong.pipeline import AlignmentResult, align, align_to_lrc
+from syncalong.pipeline import AlignmentResult, align, align_to_lrc, build_result
 from syncalong.textnorm import normalize
 from syncalong.transcribe import (
     Transcriber,
@@ -1067,6 +1067,48 @@ class TestAlignFacade:
                 separate_vocals=True,
             )
 
+    def _six_line_result(self, **kwargs):
+        words = [
+            {"word": w, "start": s, "end": e} for w, s, e in TestAlignLines.TRANSCRIPT
+        ]
+        model = _FakeModel({"segments": [{"words": words}], "language": "fr"})
+        return align(
+            TestAlignLines.LYRICS,
+            "s.mp3",
+            transcriber=Transcriber(model=model),
+            **kwargs,
+        )
+
+    def test_result_separates_measured_from_estimated(self):
+        res = self._six_line_result()
+        assert (res.sung, res.measured, res.estimated) == (5, 2, 3)
+        assert res.word_coverage == pytest.approx(0.4)
+        assert (res.matched, res.total) == (5, 6)  # unchanged meaning
+        assert [t.source for t in res.lines] == [
+            "extrapolated",
+            "matched",
+            None,
+            "interpolated",
+            "matched",
+            "extrapolated",
+        ]
+        assert res.timed_lines == [(t.line, t.timestamp) for t in res.lines]
+
+    def test_result_reports_language(self):
+        assert self._six_line_result().language == "fr"
+        assert self._six_line_result(language="en").language == "en"
+
+    def test_old_constructor_still_works(self):
+        res = AlignmentResult(timed_lines=[], lrc="", matched=0, total=0)
+        assert (res.lines, res.measured, res.estimated, res.sung) == ([], 0, 0, 0)
+        assert (res.word_coverage, res.language) == (0.0, None)
+
+    def test_build_result_without_words_has_zero_coverage(self):
+        assert build_result([]).word_coverage == 0.0
+        header_only = align_lines(parse_lyrics_text("[Chorus]\n\n"), [])
+        res = build_result(header_only)
+        assert (res.sung, res.word_coverage, res.total) == (0, 0.0, 2)
+
     def test_forwards_separate_vocals_to_transcriber(self):
         captured = {}
 
@@ -1108,9 +1150,17 @@ class TestPublicAPI:
             "format_lrc",
             "separate",
             "__version__",
+            "TimedLine",
+            "align_lines",
+            "Transcription",
         ]:
             assert name in syncalong.__all__, f"{name} missing from __all__"
             assert hasattr(syncalong, name), f"{name} not importable"
+
+    def test_all_has_eighteen_names(self):
+        import syncalong
+
+        assert len(syncalong.__all__) == 18
 
     def test_importing_syncalong_does_not_load_whisper(self):
         import subprocess

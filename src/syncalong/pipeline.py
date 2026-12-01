@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Union
 
-from syncalong.align import align_lyrics_to_transcript
+from syncalong.align import TimedLine, align_lines
 from syncalong.formatter import format_lrc
 from syncalong.lyrics import LyricLine, lyrics_prompt, parse_lyrics, parse_lyrics_text
-from syncalong.transcribe import Transcriber
+from syncalong.transcribe import Transcriber, detailed_transcription
 
 LyricsInput = Union[str, Path, list[LyricLine]]
 AudioInput = Union[str, Path]
@@ -24,14 +24,63 @@ class AlignmentResult:
             line, in order. The timestamp (seconds) is the line's start time,
             or ``None`` if it could not be aligned.
         lrc: The same alignment rendered as an LRC document.
-        matched: Number of lines that received a timestamp.
+        matched: Number of lines that received a timestamp, **including
+            estimated ones** — so it says little about quality. Use
+            ``measured`` to judge a result.
         total: Total number of lines.
+        lines: Per-line detail: timestamp, how it was obtained, and how many
+            of the line's words were found in the audio.
+        measured: Sung lines timed from their own matched words.
+        estimated: Sung lines whose timestamp was interpolated or
+            extrapolated from neighbouring lines (much less reliable).
+        sung: Number of non-blank lines.
+        word_coverage: Share of lyric words found in the transcript (0–1;
+            ``0.0`` when the lyrics have no words). Below about 0.7 the
+            result is often unreliable.
+        language: Language code the audio was decoded with, given or
+            detected; ``None`` if the transcriber did not report it.
     """
 
     timed_lines: list[tuple[LyricLine, float | None]]
     lrc: str
     matched: int
     total: int
+    lines: list[TimedLine] = field(default_factory=list)
+    measured: int = 0
+    estimated: int = 0
+    sung: int = 0
+    word_coverage: float = 0.0
+    language: str | None = None
+
+
+def build_result(
+    lines: list[TimedLine], *, language: str | None = None
+) -> AlignmentResult:
+    """Summarise per-line alignment detail as an :class:`AlignmentResult`.
+
+    Args:
+        lines: Output of :func:`~syncalong.align.align_lines`.
+        language: Language code the audio was decoded with, if known.
+
+    Returns:
+        The result, with every count and the LRC document derived from
+        ``lines``.
+    """
+    timed_lines = [(t.line, t.timestamp) for t in lines]
+    lyric_words = sum(len(t.line.words) for t in lines)
+    matched_words = sum(t.matched_words for t in lines)
+    return AlignmentResult(
+        timed_lines=timed_lines,
+        lrc=format_lrc(timed_lines),
+        matched=sum(1 for t in lines if t.timestamp is not None),
+        total=len(lines),
+        lines=lines,
+        measured=sum(1 for t in lines if t.source == "matched"),
+        estimated=sum(1 for t in lines if t.source in ("interpolated", "extrapolated")),
+        sung=sum(1 for t in lines if not t.line.is_blank),
+        word_coverage=matched_words / lyric_words if lyric_words else 0.0,
+        language=language,
+    )
 
 
 def _coerce_lyrics(lyrics: object) -> list[LyricLine]:
@@ -99,24 +148,16 @@ def align(
         transcriber = Transcriber(model_name)
 
     prompt = lyrics_prompt(lyric_lines) if use_lyrics_prompt else None
-    transcript = transcriber.transcribe(
+    transcription = detailed_transcription(
+        transcriber,
         audio_path,
         language=language,
         initial_prompt=prompt,
         separate_vocals=separate_vocals,
     )
 
-    timed_lines = align_lyrics_to_transcript(
-        lyric_lines, transcript, threshold=threshold
-    )
-    lrc = format_lrc(timed_lines)
-    matched = sum(1 for _, ts in timed_lines if ts is not None)
-    return AlignmentResult(
-        timed_lines=timed_lines,
-        lrc=lrc,
-        matched=matched,
-        total=len(timed_lines),
-    )
+    lines = align_lines(lyric_lines, transcription.words, threshold=threshold)
+    return build_result(lines, language=transcription.language)
 
 
 def align_to_lrc(lyrics: LyricsInput, audio: AudioInput, **kwargs: Any) -> str:

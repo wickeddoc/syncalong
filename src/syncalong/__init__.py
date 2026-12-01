@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from importlib.metadata import PackageNotFoundError, version
 
-from syncalong.align import align_lyrics_to_transcript
+from syncalong.align import TimedLine, align_lines, align_lyrics_to_transcript
 from syncalong.formatter import format_lrc
 from syncalong.lyrics import (
     LyricLine,
@@ -19,7 +19,12 @@ from syncalong.lyrics import (
 )
 from syncalong.pipeline import AlignmentResult, align, align_to_lrc
 from syncalong.remote import RemoteTranscriber
-from syncalong.transcribe import Transcriber, WordTimestamp, transcribe_audio
+from syncalong.transcribe import (
+    Transcriber,
+    Transcription,
+    WordTimestamp,
+    transcribe_audio,
+)
 from syncalong.vocal_separator import separate
 
 try:
@@ -38,6 +43,7 @@ __all__ = [
     "RemoteTranscriber",
     "transcribe_audio",
     "WordTimestamp",
+    "Transcription",
     # Lyrics
     "parse_lyrics",
     "parse_lyrics_text",
@@ -45,6 +51,8 @@ __all__ = [
     "LyricLine",
     # Low-level aligner / formatter / vocals
     "align_lyrics_to_transcript",
+    "align_lines",
+    "TimedLine",
     "format_lrc",
     "separate",
 ]
