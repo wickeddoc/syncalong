@@ -87,6 +87,20 @@ servers interoperate with 2.1 ones. Three things behave differently:
   cannot distinguish a good result from a bad one. Use `measured`.
 - `benchmarks/benchmark.py` reports speed only; its "Matched" column is gone.
 
+### Security
+
+- **The server checks the token before it reads a request.** With a token set
+  (`--token` / `SYNCALONG_TOKEN`), 2.0 still received and parsed an upload
+  before answering `401`, so anyone who could reach the port could make the
+  server store arbitrarily large files — in memory, where `/tmp` is a tmpfs.
+  Requests without the token are now turned away before their body is read.
+- **The API pages need the token too.** `/docs`, `/redoc` and `/openapi.json`
+  were served to everyone; now only `GET /health` is open.
+- **`syncalong-serve` warns when it is open to the network:** started on a
+  non-local address without a token, it says so on stderr. Set
+  `SYNCALONG_TOKEN` on the server and on its clients — see the
+  [remote guide](https://syncalong.readthedocs.io/en/latest/remote/#auth-exposure).
+
 ### Fixed
 
 - **Documentation claims that rested on the match count.** The benchmarks page
