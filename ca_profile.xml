@@ -1,0 +1,9 @@
+<!-- Maintainer profile for Unraid Community Applications. The store requires
+     this file at the repository root; the app template is in unraid/. -->
+<CommunityApplications>
+  <Profile>
+    syncalong turns plain-text lyrics and an audio file into synced LRC lyrics, using OpenAI Whisper and a sequence aligner. This repository ships one Unraid app: **syncalong-server**, the GPU transcription server that the lightweight syncalong client talks to. Documentation: https://syncalong.readthedocs.io/en/latest/docker/ - questions and bug reports: https://github.com/wickeddoc/syncalong/issues
+  </Profile>
+  <Icon>https://raw.githubusercontent.com/wickeddoc/syncalong/master/unraid/syncalong.png</Icon>
+  <WebPage>https://github.com/wickeddoc/syncalong</WebPage>
+</CommunityApplications>

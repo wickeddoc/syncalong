@@ -28,6 +28,10 @@ the model — see [Benchmarks](benchmarks.md).
 syncalong-serve --model medium --host 0.0.0.0 --port 8000 --device cuda
 ```
 
+!!! tip "Prefer a container?"
+    The server is also published as a ready-to-run image for NVIDIA GPUs,
+    with an Unraid template: see [Docker & Unraid](docker.md).
+
 Options: `--model`, `--host`, `--port`, `--device` (e.g. `cuda`), `--token`
 (require a bearer token; falls back to `$SYNCALONG_TOKEN`),
 `--no-vocal-separation` (reject `separate_vocals` requests). The Whisper model

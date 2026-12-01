@@ -62,6 +62,18 @@ jobs:
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
 
+  docker-image:
+    name: Publish the server image
+    needs: publish-pypi
+    # The image installs the release from PyPI, so it is built once the
+    # package is published. See docker.yml.
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/docker.yml
+    with:
+      version: ${{ github.ref_name }}
+
   github-release:
     name: Create GitHub Release
     needs: publish-pypi

@@ -1,0 +1,447 @@
+"""Tests for the server container's files (no Docker daemon needed).
+
+The image itself can only be proven by building and running it; these tests
+cover what can be checked without one: the entrypoint's behaviour (run with
+stub executables), and that the Dockerfile, the pinned dependencies, the
+publishing workflow and the Unraid template agree with each other.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import stat
+import subprocess
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).parent.parent
+DOCKER = ROOT / "docker"
+ENTRYPOINT = DOCKER / "entrypoint.sh"
+IMAGE = "ghcr.io/wickeddoc/syncalong-server"
+
+# Stands in for syncalong-serve: records the arguments it was started with.
+STUB_SERVER = """#!/bin/sh
+for arg in "$@"; do printf '%s\\n' "$arg" >> "$STUB_LOG"; done
+printf 'started\\n' >> "$STUB_LOG.ran"
+"""
+
+# Stands in for python, which the entrypoint only uses for the GPU check.
+STUB_PYTHON = """#!/bin/sh
+printf 'checked\\n' >> "$STUB_LOG.gpu"
+[ "${STUB_GPU:-ok}" = ok ] || { echo "torch.cuda.is_available() is False" >&2; exit 1; }
+echo "GPU: Stub RTX" >&2
+"""
+
+
+class _Run:
+    def __init__(self, completed, log: Path):
+        self.returncode = completed.returncode
+        self.stdout = completed.stdout
+        self.stderr = completed.stderr
+        self.args = log.read_text().splitlines() if log.exists() else []
+        self.server_started = Path(f"{log}.ran").exists()
+        self.gpu_checked = Path(f"{log}.gpu").exists()
+
+
+@pytest.fixture
+def entrypoint(tmp_path):
+    """Run docker/entrypoint.sh with stub executables on PATH."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name, body in (("syncalong-serve", STUB_SERVER), ("python", STUB_PYTHON)):
+        path = bin_dir / name
+        path.write_text(body)
+        path.chmod(path.stat().st_mode | stat.S_IEXEC)
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    log = tmp_path / "server-args.log"
+
+    def run(*args: str, **env: str) -> _Run:
+        environment = {
+            "PATH": f"{bin_dir}:/usr/bin:/bin",
+            "STUB_LOG": str(log),
+            "XDG_CACHE_HOME": str(cache),
+            **env,
+        }
+        completed = subprocess.run(
+            ["/bin/sh", str(ENTRYPOINT), *args],
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        return _Run(completed, log)
+
+    return run
+
+
+# ---------------------------------------------------------------------------
+# Entrypoint
+# ---------------------------------------------------------------------------
+
+
+class TestEntrypoint:
+    def test_defaults_listen_on_all_interfaces_port_8000(self, entrypoint):
+        run = entrypoint()
+        assert run.returncode == 0, run.stderr
+        # Model and device are left to syncalong-serve's own defaults.
+        assert run.args == ["--host", "0.0.0.0", "--port", "8000"]
+
+    def test_model_device_host_and_port_come_from_the_environment(self, entrypoint):
+        run = entrypoint(
+            SYNCALONG_MODEL="small",
+            SYNCALONG_DEVICE="cpu",
+            SYNCALONG_HOST="127.0.0.1",
+            SYNCALONG_PORT="9000",
+        )
+        assert run.args == [
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "9000",
+            "--model",
+            "small",
+            "--device",
+            "cpu",
+        ]
+
+    @pytest.mark.parametrize("value", ["false", "FALSE", "0", "no", "off"])
+    def test_vocal_separation_can_be_switched_off(self, entrypoint, value):
+        run = entrypoint(SYNCALONG_VOCAL_SEPARATION=value)
+        assert run.args[-1] == "--no-vocal-separation"
+
+    @pytest.mark.parametrize("value", ["true", "1", "yes", "on", ""])
+    def test_vocal_separation_stays_on_otherwise(self, entrypoint, value):
+        run = entrypoint(SYNCALONG_VOCAL_SEPARATION=value)
+        assert "--no-vocal-separation" not in run.args
+
+    def test_command_line_options_are_passed_on_and_come_last(self, entrypoint):
+        # `docker run IMAGE --model tiny`: later options win in the server's
+        # argument parser, so what the user typed overrides the environment.
+        run = entrypoint("--model", "tiny", SYNCALONG_MODEL="small")
+        assert run.args[-4:] == ["--model", "small", "--model", "tiny"]
+
+    def test_another_command_runs_instead_of_the_server(self, entrypoint):
+        run = entrypoint("echo", "hello from the container")
+        assert run.stdout.strip() == "hello from the container"
+        assert not run.server_started
+
+    def test_token_is_left_to_the_server_and_never_printed(self, entrypoint):
+        run = entrypoint(SYNCALONG_TOKEN="s3cret-value")
+        assert run.server_started
+        assert "s3cret-value" not in run.args
+        assert "s3cret-value" not in run.stdout + run.stderr
+
+
+class TestEntrypointGpuCheck:
+    def test_cpu_and_default_device_skip_the_check(self, entrypoint):
+        assert not entrypoint().gpu_checked
+        assert not entrypoint(SYNCALONG_DEVICE="cpu").gpu_checked
+
+    @pytest.mark.parametrize("device", ["cuda", "cuda:0"])
+    def test_cuda_is_checked_before_the_server_starts(self, entrypoint, device):
+        run = entrypoint(SYNCALONG_DEVICE=device)
+        assert run.gpu_checked and run.server_started
+        assert run.args[-2:] == ["--device", device]
+
+    def test_no_usable_gpu_stops_with_instructions(self, entrypoint):
+        run = entrypoint(SYNCALONG_DEVICE="cuda", STUB_GPU="missing")
+        assert run.returncode != 0
+        assert not run.server_started
+        for hint in (
+            "--runtime=nvidia",
+            "NVIDIA_VISIBLE_DEVICES",
+            "SYNCALONG_DEVICE=cpu",
+        ):
+            assert hint in run.stderr
+
+
+class TestEntrypointCacheCheck:
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root can write anywhere")
+    def test_unwritable_cache_stops_with_instructions(self, entrypoint, tmp_path):
+        locked = tmp_path / "locked"
+        locked.mkdir()
+        locked.chmod(0o555)
+        run = entrypoint(XDG_CACHE_HOME=str(locked))
+        assert run.returncode != 0
+        assert not run.server_started
+        assert str(locked) in run.stderr and "not writable" in run.stderr
+
+
+# ---------------------------------------------------------------------------
+# Dockerfile and pinned dependencies
+# ---------------------------------------------------------------------------
+
+
+class TestDockerfile:
+    TEXT = (DOCKER / "Dockerfile").read_text(encoding="utf-8")
+
+    def test_built_on_debian_stable_python_3_13(self):
+        assert re.search(r"^FROM python:3\.13-slim-trixie\b", self.TEXT, re.MULTILINE)
+
+    def test_installs_the_requested_release_under_the_constraints(self):
+        assert "ARG SYNCALONG_VERSION" in self.TEXT
+        assert "constraints.txt" in self.TEXT
+        assert "syncalong[server,vocal-separation]==${SYNCALONG_VERSION}" in self.TEXT
+
+    def test_has_ffmpeg_a_port_a_cache_volume_and_a_healthcheck(self):
+        assert re.search(r"apt-get install.*\bffmpeg\b", self.TEXT, re.DOTALL)
+        assert re.search(r"^EXPOSE 8000$", self.TEXT, re.MULTILINE)
+        assert re.search(r"^VOLUME \[?\"?/cache", self.TEXT, re.MULTILINE)
+        assert "HEALTHCHECK" in self.TEXT and "/health" in self.TEXT
+
+    def test_does_not_run_as_root(self):
+        users = re.findall(r"^USER (\S+)$", self.TEXT, re.MULTILINE)
+        assert users and users[-1] not in ("root", "0", "0:0")
+
+    def test_starts_through_the_entrypoint(self):
+        assert re.search(r"^ENTRYPOINT \[.*entrypoint", self.TEXT, re.MULTILINE)
+
+
+class TestConstraints:
+    PINS = dict(
+        re.findall(
+            r"^([A-Za-z0-9_.-]+)==(\S+)",
+            (DOCKER / "constraints.txt").read_text(),
+            re.MULTILINE,
+        )
+    )
+
+    def test_the_benchmarked_stack_is_pinned(self):
+        for package in (
+            "torch",
+            "torchaudio",
+            "torchcodec",
+            "openai-whisper",
+            "demucs",
+            "numpy",
+            "numba",
+        ):
+            assert package in self.PINS, f"{package} is not pinned"
+
+    def test_syncalong_itself_is_not_pinned(self):
+        # The image is built for whatever release SYNCALONG_VERSION names.
+        assert "syncalong" not in self.PINS
+
+    def test_inputs_and_lock_agree(self):
+        wanted = re.findall(
+            r"^([A-Za-z0-9_.-]+)==(\S+)$",
+            (DOCKER / "requirements.in").read_text(),
+            re.MULTILINE,
+        )
+        assert wanted
+        for package, version in wanted:
+            assert self.PINS[package] == version
+
+
+# ---------------------------------------------------------------------------
+# Publishing workflow
+# ---------------------------------------------------------------------------
+
+
+class TestWorkflow:
+    TEXT = (ROOT / ".github" / "workflows" / "docker.yml").read_text(encoding="utf-8")
+    RELEASE = (ROOT / ".github" / "workflows" / "release.yml").read_text(
+        encoding="utf-8"
+    )
+
+    def test_publishes_the_documented_image(self):
+        assert "ghcr.io/${{ github.repository_owner }}/syncalong-server" in self.TEXT
+        assert IMAGE == "ghcr.io/wickeddoc/syncalong-server"
+
+    def test_builds_the_docker_directory_for_a_named_version(self):
+        assert '--build-arg "SYNCALONG_VERSION=$VERSION"' in self.TEXT
+        assert re.search(r'"\$@" docker$', self.TEXT, re.MULTILINE)
+
+    def test_smoke_test_runs_before_anything_is_published(self):
+        assert self.TEXT.index("docker/smoke-test.sh") < self.TEXT.index("docker push")
+
+    def test_pull_requests_never_publish(self):
+        publish = self.TEXT[self.TEXT.index("- name: Publish") :]
+        assert "if: github.event_name != 'pull_request'" in publish
+
+    def test_only_first_party_actions_run_next_to_the_registry_token(self):
+        used = re.findall(r"^\s*-?\s*uses:\s*(\S+)", self.TEXT, re.MULTILINE)
+        assert used and all(action.startswith("actions/") for action in used), used
+
+    def test_inputs_reach_scripts_through_the_environment_only(self):
+        # No ${{ ... }} expression inside a run: block (script injection).
+        for block in re.findall(r"run: \|\n((?:\s{10,}.*\n|\n)+)", self.TEXT):
+            assert "${{" not in block, block
+
+    def test_release_workflow_builds_the_image_after_pypi(self):
+        job = self.RELEASE[self.RELEASE.index("  docker-image:") :]
+        job = job[: job.index("  github-release:")]
+        assert "needs: publish-pypi" in job
+        assert "uses: ./.github/workflows/docker.yml" in job
+        assert "packages: write" in job
+
+
+# ---------------------------------------------------------------------------
+# Unraid template (Community Applications)
+# ---------------------------------------------------------------------------
+
+RAW = "https://raw.githubusercontent.com/wickeddoc/syncalong/master/"
+
+# Top-level categories and sub-categories the Community Applications feed uses.
+CATEGORIES = {
+    "AI:", "Backup:", "Cloud:", "Crypto:", "Downloaders:", "Drivers:",
+    "GameServers:", "HomeAutomation:", "Productivity:", "Security:", "Other:",
+    "MediaApp:Books", "MediaApp:Music", "MediaApp:Photos", "MediaApp:Video",
+    "MediaApp:Other", "MediaServer:Books", "MediaServer:Music",
+    "MediaServer:Photos", "MediaServer:Video", "MediaServer:Other",
+    "Network:DNS", "Network:FTP", "Network:Management", "Network:Messenger",
+    "Network:Proxy", "Network:Voip", "Network:VPN", "Network:Privacy",
+    "Network:Web", "Network:Other", "Tools:System", "Tools:Utilities",
+}  # fmt: skip
+
+
+def _local(url: str) -> Path:
+    """Map a raw.githubusercontent.com URL of this repository to its file."""
+    assert url.startswith(RAW), url
+    return ROOT / url[len(RAW) :]
+
+
+class TestUnraidTemplate:
+    PATH = ROOT / "unraid" / "syncalong-server.xml"
+    TREE = ET.parse(PATH).getroot()
+    CONFIGS = {c.get("Target"): c for c in TREE.findall("Config")}
+
+    def _text(self, tag: str) -> str:
+        return (self.TREE.findtext(tag) or "").strip()
+
+    def test_is_a_version_2_container_template(self):
+        assert self.TREE.tag == "Container" and self.TREE.get("version") == "2"
+
+    def test_points_at_the_published_image(self):
+        assert self._text("Repository") == f"{IMAGE}:latest"
+        assert self._text("Registry").endswith("/pkgs/container/syncalong-server")
+
+    def test_store_metadata_is_complete(self):
+        # What Community Applications requires or strongly recommends.
+        assert self._text("Name") == "syncalong-server"
+        assert self._text("Support").startswith("https://")
+        assert self._text("Project") == "https://github.com/wickeddoc/syncalong"
+        assert len(self._text("Overview")) > 150
+        assert self._text("License") == "MIT"
+
+    def test_template_url_is_the_raw_url_of_this_file(self):
+        assert _local(self._text("TemplateURL")) == self.PATH
+
+    def test_icon_is_a_png_in_this_repository(self):
+        icon = _local(self._text("Icon"))
+        assert icon.suffix == ".png" and icon.read_bytes().startswith(b"\x89PNG")
+
+    def test_categories_are_ones_the_store_knows(self):
+        tokens = self._text("Category").split()
+        assert tokens and set(tokens) <= CATEGORIES
+
+    def test_gpu_is_requested_the_way_the_nvidia_plugin_documents(self):
+        assert self._text("ExtraParams") == "--runtime=nvidia"
+        assert self._text("Privileged") == "false"
+        gpus = self.CONFIGS["NVIDIA_VISIBLE_DEVICES"]
+        assert gpus.get("Type") == "Variable" and gpus.text == "all"
+        assert self.CONFIGS["NVIDIA_DRIVER_CAPABILITIES"].text == "compute,utility"
+        assert "Nvidia Driver plugin" in self._text("Requires")
+
+    def test_port_matches_the_image_and_the_webui_link(self):
+        port = self.CONFIGS["8000"]
+        assert port.get("Type") == "Port" and port.get("Mode") == "tcp"
+        # The store drops templates whose WebUI port is not a declared port.
+        assert self._text("WebUI") == "http://[IP]:[PORT:8000]/health"
+
+    def test_model_cache_lives_on_the_appdata_share(self):
+        cache = self.CONFIGS["/cache"]
+        assert cache.get("Type") == "Path" and cache.get("Mode") == "rw"
+        assert cache.get("Default") == "/mnt/user/appdata/syncalong-server"
+
+    def test_token_is_required_and_masked(self):
+        token = self.CONFIGS["SYNCALONG_TOKEN"]
+        assert token.get("Required") == "true" and token.get("Mask") == "true"
+        assert not (token.text or "").strip() and not token.get("Default")
+
+    def test_gpu_is_mandatory_by_default(self):
+        # "cuda" makes the container fail loudly without a GPU.
+        assert self.CONFIGS["SYNCALONG_DEVICE"].text == "cuda"
+
+    def test_dropdown_values_are_among_their_options(self):
+        for config in self.CONFIGS.values():
+            options = (config.get("Default") or "").split("|")
+            if len(options) > 1:
+                assert config.text in options, config.get("Name")
+
+    def test_every_setting_is_one_the_container_understands(self):
+        entrypoint = ENTRYPOINT.read_text()
+        for target in self.CONFIGS:
+            if target.startswith("SYNCALONG_"):
+                assert target in entrypoint, f"{target} is not handled by the image"
+
+    def test_every_config_is_fully_described(self):
+        for config in self.CONFIGS.values():
+            for attribute in ("Name", "Target", "Description", "Type", "Display"):
+                assert config.get(attribute), (config.get("Target"), attribute)
+            assert config.get("Type") in {"Path", "Port", "Variable", "Label", "Device"}
+            assert config.get("Display") in {
+                "always",
+                "always-hide",
+                "advanced",
+                "advanced-hide",
+            }
+
+    def test_nothing_install_specific_or_forbidden(self):
+        present = {child.tag for child in self.TREE}
+        forbidden = {
+            "DateInstalled", "MyIP", "MyMAC", "CPUset", "Memory", "PostArgs",
+            "ExtraNetworks", "DonateText", "DonateLink",
+        }  # fmt: skip
+        assert not present & forbidden
+        # Chaining commands after the run command gets a repository blacklisted.
+        assert not re.search(r"[;&|`$]", self._text("ExtraParams"))
+
+
+class TestCommunityApplicationsProfile:
+    TREE = ET.parse(ROOT / "ca_profile.xml").getroot()
+
+    def test_profile_is_present_and_not_empty(self):
+        assert self.TREE.tag == "CommunityApplications"
+        assert len((self.TREE.findtext("Profile") or "").strip()) > 60
+
+    def test_links_resolve_to_this_repository(self):
+        assert _local(self.TREE.findtext("Icon").strip()).is_file()
+        assert (
+            self.TREE.findtext("WebPage").strip()
+            == "https://github.com/wickeddoc/syncalong"
+        )
+
+    def test_repository_meets_the_store_requirements(self):
+        assert (ROOT / "LICENSE").is_file()  # an OSI licence at the root
+        # The store expects one XML per app next to the profile. Hidden
+        # folders (editor settings) and build output are not in the repository.
+        skipped = {"site", "build", "dist"}
+        templates = [
+            path
+            for path in ROOT.rglob("*.xml")
+            if not any(
+                part.startswith(".") or part in skipped
+                for part in path.relative_to(ROOT).parts
+            )
+        ]
+        assert sorted(p.name for p in templates) == [
+            "ca_profile.xml",
+            "syncalong-server.xml",
+        ]
+
+
+class TestImageDocumentation:
+    DOCS = (ROOT / "docs" / "docker.md").read_text(encoding="utf-8")
+
+    def test_documents_every_setting_of_the_image(self):
+        for name in re.findall(r"SYNCALONG_[A-Z_]+", ENTRYPOINT.read_text()):
+            assert name in self.DOCS, f"{name} is not documented"
+
+    def test_tells_unraid_users_where_the_template_goes(self):
+        assert f"{RAW}unraid/syncalong-server.xml" in self.DOCS
+        assert "/boot/config/plugins/dockerMan/templates-user/" in self.DOCS

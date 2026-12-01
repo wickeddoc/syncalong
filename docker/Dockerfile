@@ -1,0 +1,67 @@
+# syncalong transcription server (Whisper + optional Demucs) for NVIDIA GPUs.
+#
+#   docker build --build-arg SYNCALONG_VERSION=2.1.0 -t syncalong-server docker/
+#   docker run --rm --gpus all -p 8000:8000 \
+#       -e SYNCALONG_TOKEN=change-me -v syncalong-cache:/cache syncalong-server
+#
+# The image installs a *released* syncalong from PyPI, so one Dockerfile can
+# build an image for any version. No nvidia/cuda base image is needed: the
+# PyTorch wheels bundle the CUDA libraries, and the NVIDIA container runtime
+# on the host supplies the driver.
+
+# Debian stable with its Python: the project's reference platform.
+FROM python:3.13-slim-trixie
+
+ARG SYNCALONG_VERSION
+
+LABEL org.opencontainers.image.title="syncalong server" \
+      org.opencontainers.image.description="Whisper transcription server for syncalong clients: aligns lyrics to audio on a GPU box." \
+      org.opencontainers.image.source="https://github.com/wickeddoc/syncalong" \
+      org.opencontainers.image.documentation="https://syncalong.readthedocs.io/en/latest/docker/" \
+      org.opencontainers.image.licenses="MIT"
+
+# ffmpeg decodes the uploaded audio (Whisper) and writes Demucs' stems
+# (torchcodec links against its shared libraries).
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+
+# docker/constraints.txt pins the dependency versions the accuracy benchmarks
+# were measured with, so rebuilding a release never changes what is inside.
+COPY constraints.txt /tmp/constraints.txt
+RUN test -n "${SYNCALONG_VERSION}" \
+        || { echo "pass --build-arg SYNCALONG_VERSION=<release>, e.g. 2.1.0" >&2; exit 1; } \
+    && pip install --no-cache-dir --disable-pip-version-check \
+        --constraint /tmp/constraints.txt \
+        "syncalong[server,vocal-separation]==${SYNCALONG_VERSION}" \
+    && rm /tmp/constraints.txt
+
+COPY --chmod=755 entrypoint.sh /usr/local/bin/syncalong-entrypoint
+
+# Model weights (Whisper: 1.5 GB for `medium`; Demucs: 80 MB) are downloaded on
+# first use into /cache — mount a volume there or they are fetched again for
+# every new container. HOME points there too, for libraries that ignore XDG.
+#
+# uid 99 / gid 100 is nobody:users on Unraid, the owner of its appdata share;
+# use --user to run as someone else.
+ENV HOME=/cache \
+    XDG_CACHE_HOME=/cache \
+    NUMBA_CACHE_DIR=/tmp/numba-cache \
+    PYTHONUNBUFFERED=1
+
+# What nvidia/cuda base images set: with --runtime=nvidia and neither variable,
+# the NVIDIA runtime behaves like the plain one and exposes no GPU.
+ENV NVIDIA_VISIBLE_DEVICES=all \
+    NVIDIA_DRIVER_CAPABILITIES=compute,utility
+RUN mkdir -p /cache && chown 99:100 /cache
+USER 99:100
+VOLUME ["/cache"]
+
+EXPOSE 8000
+
+# /health is the one endpoint that needs no token. The first start downloads
+# the model before the server listens, hence the long start period.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10m --retries=3 \
+    CMD python -c "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:' + os.environ.get('SYNCALONG_PORT', '8000') + '/health', timeout=4)"
+
+ENTRYPOINT ["syncalong-entrypoint"]

@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- syncalong icon: lyric lines with their time tags; one line is "now". -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1e1b4b"/>
+      <stop offset="1" stop-color="#4338ca"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <g fill="#c7d2fe" fill-opacity="0.42">
+    <rect x="96" y="128" width="40" height="40" rx="10"/>
+    <rect x="156" y="128" width="260" height="40" rx="20"/>
+    <rect x="96" y="272" width="40" height="40" rx="10"/>
+    <rect x="156" y="272" width="236" height="40" rx="20"/>
+    <rect x="96" y="344" width="40" height="40" rx="10"/>
+    <rect x="156" y="344" width="150" height="40" rx="20"/>
+  </g>
+  <rect x="96" y="200" width="40" height="40" rx="10" fill="#fbbf24"/>
+  <rect x="156" y="200" width="200" height="40" rx="20" fill="#ffffff"/>
+</svg>

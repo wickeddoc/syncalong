@@ -87,6 +87,7 @@ nav:
   - How it works: how-it-works.md
   - Benchmarks: benchmarks.md
   - Remote (server/client): remote.md
+  - Docker & Unraid: docker.md
   - API reference:
       - Overview: reference/index.md
       - syncalong.pipeline: reference/pipeline.md

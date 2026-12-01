@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Container version="2">
+  <Name>syncalong-server</Name>
+  <Repository>ghcr.io/wickeddoc/syncalong-server:latest</Repository>
+  <Registry>https://github.com/wickeddoc/syncalong/pkgs/container/syncalong-server</Registry>
+  <Network>bridge</Network>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/wickeddoc/syncalong/issues</Support>
+  <Project>https://github.com/wickeddoc/syncalong</Project>
+  <ReadMe>https://syncalong.readthedocs.io/en/latest/docker/</ReadMe>
+  <Overview>GPU transcription server for syncalong, a tool that turns plain-text lyrics plus an audio file into synced LRC lyrics. This container runs the heavy part - OpenAI Whisper speech recognition and, on request, Demucs vocal separation - on your NVIDIA GPU. The lightweight syncalong client (pip install syncalong) on any other machine uploads a song, gets word timestamps back and writes the .lrc file, so your desktop, laptop or jukebox needs no GPU. There is no web interface: the WebUI link opens the health check. Set an access token, and give clients the same value. The first start downloads the Whisper model (1.5 GB for the default) into the model cache.</Overview>
+  <Category>AI: MediaApp:Music Tools:Utilities</Category>
+  <ExtraSearchTerms>lyrics lrc karaoke whisper demucs transcription speech-to-text alignment</ExtraSearchTerms>
+  <WebUI>http://[IP]:[PORT:8000]/health</WebUI>
+  <TemplateURL>https://raw.githubusercontent.com/wickeddoc/syncalong/master/unraid/syncalong-server.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/wickeddoc/syncalong/master/unraid/syncalong.png</Icon>
+  <ExtraParams>--runtime=nvidia</ExtraParams>
+  <Requires>**Nvidia Driver plugin** with driver version 580 or newer, and an NVIDIA GPU of the GTX 16 / RTX 20 series or newer (the image uses CUDA 13). About 5 GB of VRAM for the default model. Internet access on first start to download the model.</Requires>
+  <License>MIT</License>
+  <Config Name="API port" Target="8000" Default="8000" Mode="tcp" Description="Port the syncalong clients connect to (--server http://TOWER:8000)." Type="Port" Display="always" Required="true" Mask="false">8000</Config>
+  <Config Name="Model cache" Target="/cache" Default="/mnt/user/appdata/syncalong-server" Mode="rw" Description="Where downloaded model weights are kept (about 1.6 GB for the defaults), so they survive container updates." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/syncalong-server</Config>
+  <Config Name="Access token" Target="SYNCALONG_TOKEN" Default="" Mode="" Description="A long random secret that clients must send (their --token option or SYNCALONG_TOKEN variable). Without it anyone who can reach the port could use your GPU. Generate one in the Unraid terminal with: openssl rand -hex 32" Type="Variable" Display="always" Required="true" Mask="true"></Config>
+  <Config Name="Whisper model" Target="SYNCALONG_MODEL" Default="medium|small|turbo|large-v2|large-v3|base|tiny" Mode="" Description="medium places lyric lines most precisely (about 5 GB of VRAM). turbo is faster and fails on fewer songs but times lines about a third of a second early. large-v2 and large-v3 need about 10 GB." Type="Variable" Display="always" Required="true" Mask="false">medium</Config>
+  <Config Name="NVIDIA GPUs" Target="NVIDIA_VISIBLE_DEVICES" Default="all" Mode="" Description="all, or the UUID of one GPU as shown under Settings, Nvidia Driver." Type="Variable" Display="always" Required="true" Mask="false">all</Config>
+  <Config Name="Device" Target="SYNCALONG_DEVICE" Default="cuda|cpu" Mode="" Description="cuda uses the GPU and refuses to start, with an explanation, if none is usable. cpu runs without a GPU and is only practical with the small models." Type="Variable" Display="advanced" Required="true" Mask="false">cuda</Config>
+  <Config Name="Vocal separation" Target="SYNCALONG_VOCAL_SEPARATION" Default="true|false" Mode="" Description="Allow clients to ask for vocal separation (Demucs) before transcription. It needs roughly 2 GB more VRAM while it runs." Type="Variable" Display="advanced" Required="true" Mask="false">true</Config>
+  <Config Name="NVIDIA capabilities" Target="NVIDIA_DRIVER_CAPABILITIES" Default="compute,utility" Mode="" Description="Driver features exposed to the container. The server needs compute and utility." Type="Variable" Display="advanced" Required="true" Mask="false">compute,utility</Config>
+</Container>

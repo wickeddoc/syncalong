@@ -1,0 +1,22 @@
+# Input for docker/constraints.txt. Regenerate that file with:
+#
+#   uv pip compile docker/requirements.in --python-version 3.13 \
+#       --python-platform x86_64-manylinux_2_28 --no-emit-package syncalong \
+#       -o docker/constraints.txt
+#
+# The image installs "syncalong[server,vocal-separation]" under those
+# constraints, so every rebuild of a given syncalong version gets the same
+# dependencies.
+
+syncalong[server,vocal-separation]
+
+# The stack syncalong's accuracy benchmarks were measured with (PyTorch built
+# against CUDA 13, which needs NVIDIA driver 580 or newer on the host). Bump
+# these deliberately, and re-run benchmarks/accuracy.py when you do.
+torch==2.11.0
+torchaudio==2.11.0
+torchcodec==0.15.0
+openai-whisper==20250625
+demucs==4.0.1
+numpy==2.4.4
+numba==0.65.0

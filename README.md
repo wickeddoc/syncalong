@@ -274,6 +274,7 @@ Full guides and the auto-generated API reference live at
 - [Library guide](https://syncalong.readthedocs.io/en/latest/library/)
 - [How it works](https://syncalong.readthedocs.io/en/latest/how-it-works/)
 - [Remote transcription (server/client)](https://syncalong.readthedocs.io/en/latest/remote/)
+- [Docker & Unraid (the server as a container)](https://syncalong.readthedocs.io/en/latest/docker/)
 - [API reference](https://syncalong.readthedocs.io/en/latest/reference/)
 
 ## Contributing

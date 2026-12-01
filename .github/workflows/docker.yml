@@ -1,0 +1,134 @@
+name: Docker image
+
+# Builds the server image (docker/Dockerfile) for a *released* syncalong
+# version, smoke-tests it on the CPU, and publishes it to the GitHub Container
+# Registry as ghcr.io/<owner>/syncalong-server.
+#
+# - The release workflow calls this once the new version is on PyPI.
+# - It can be started by hand for any released version (Actions → Docker image
+#   → Run workflow): to package a version released before this workflow
+#   existed, or to rebuild after a base-image security update.
+# - Pull requests that touch docker/ get the build and the smoke test, without
+#   publishing anything.
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: "Released syncalong version to package (e.g. 2.1.0)"
+        required: true
+        type: string
+      latest:
+        description: "Also tag the image as 'latest'"
+        required: false
+        type: boolean
+        default: true
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Released syncalong version to package (e.g. 2.1.0)"
+        required: true
+        type: string
+      latest:
+        description: "Also tag the image as 'latest'"
+        type: boolean
+        default: true
+  pull_request:
+    paths:
+      - "docker/**"
+      - ".github/workflows/docker.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    name: Build, test and publish the server image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/syncalong-server
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve the version to package
+        id: version
+        env:
+          # Workflow inputs are passed through the environment, never
+          # interpolated into the script.
+          REQUESTED: ${{ inputs.version }}
+        run: |
+          version="${REQUESTED#v}"
+          if [ -z "$version" ]; then
+            # Pull requests carry no version: package the newest release.
+            version="$(curl -fsS https://pypi.org/pypi/syncalong/json \
+              | python3 -c 'import json, sys; print(json.load(sys.stdin)["info"]["version"])')"
+          fi
+          case "$version" in
+            *[!0-9A-Za-z.+-]* | "") echo "not a version: '$version'" >&2; exit 1 ;;
+          esac
+          # Final releases (X.Y.Z) also move the X.Y tag; pre-releases do not.
+          minor=""
+          if printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            minor="${version%.*}"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "minor=$minor" >> "$GITHUB_OUTPUT"
+          echo "Packaging syncalong $version"
+
+      - name: Wait until PyPI serves that version
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          # Right after a release the new version can take a moment to appear.
+          for attempt in $(seq 1 40); do
+            if curl -fsS -o /dev/null "https://pypi.org/pypi/syncalong/$VERSION/json"; then
+              exit 0
+            fi
+            echo "syncalong $VERSION is not on PyPI yet (attempt $attempt) …"
+            sleep 15
+          done
+          echo "syncalong $VERSION never appeared on PyPI" >&2
+          exit 1
+
+      - name: Free disk space
+        # The image is several GB (PyTorch with its CUDA libraries).
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      # Plain docker commands rather than third-party actions: nothing but
+      # GitHub's own checkout action runs in the job that holds the registry
+      # token.
+      - name: Build
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          MINOR: ${{ steps.version.outputs.minor }}
+          TAG_LATEST: ${{ github.event_name != 'pull_request' && inputs.latest && steps.version.outputs.minor != '' }}
+        run: |
+          set -- --tag "$IMAGE:$VERSION"
+          if [ -n "$MINOR" ]; then set -- "$@" --tag "$IMAGE:$MINOR"; fi
+          if [ "$TAG_LATEST" = true ]; then set -- "$@" --tag "$IMAGE:latest"; fi
+          docker build --pull \
+            --build-arg "SYNCALONG_VERSION=$VERSION" \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.created=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            "$@" docker
+          docker image ls "$IMAGE"
+
+      - name: Smoke test on the CPU
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: docker/smoke-test.sh "$IMAGE:$VERSION"
+
+      - name: Publish
+        if: github.event_name != 'pull_request'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GITHUB_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push --all-tags "$IMAGE"
+          docker logout ghcr.io

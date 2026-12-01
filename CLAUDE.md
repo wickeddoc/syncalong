@@ -138,6 +138,31 @@ System dependency: `ffmpeg` must be installed wherever Whisper actually runs
   on ReadTheDocs (`.readthedocs.yaml`). The API reference is generated from the
   Google-style docstrings; mkdocstrings reads the source statically from `src/`
   (via `paths: [src]`), so the docs build never installs whisper/torch either.
+- **Server container image** (`docker/`, published as
+  `ghcr.io/wickeddoc/syncalong-server`). `docker/Dockerfile` builds on
+  `python:3.13-slim-trixie` and installs a *released* syncalong from PyPI
+  (`--build-arg SYNCALONG_VERSION=X.Y.Z`) under `docker/constraints.txt`, a
+  lock generated with `uv pip compile` from `docker/requirements.in` that pins
+  the ML stack to the versions the accuracy benchmarks ran with (PyTorch 2.11
+  on **CUDA 13** → host driver ≥ 580, GTX 16 / RTX 20 series or newer).
+  `docker/entrypoint.sh` maps `SYNCALONG_*` environment variables to
+  `syncalong-serve` flags, checks that `/cache` (model weights) is writable and,
+  when `SYNCALONG_DEVICE=cuda`, that PyTorch can actually see a GPU — failing
+  with instructions instead of a traceback. The container runs as 99:100
+  (Unraid's nobody:users). `docker/smoke-test.sh` is an end-to-end check
+  (health, token, transcription, vocal separation) against an image or, with
+  `SMOKE_URL`, a running server.
+- **Image publishing** (`.github/workflows/docker.yml`): called by the release
+  workflow after PyPI, runnable by hand for any released version, and build-only
+  on pull requests touching `docker/`. It builds, runs the smoke test on the
+  CPU, then pushes. It deliberately uses **plain `docker` commands and no
+  third-party actions**, and passes every input through `env:` — keep it so.
+- **Unraid** (`unraid/syncalong-server.xml` + icon, and `ca_profile.xml` at the
+  repo root, which Community Applications requires there). `tests/test_docker.py`
+  checks the template against the image and the store's formal rules;
+  `unraid/README.md` has the submission steps. Neither the image nor the GPU
+  path can be exercised in CI or without a Docker daemon — the smoke test on a
+  real host is the proof.
 - **License:** MIT (`LICENSE`), declared with the PEP 639 SPDX expression
   `license = "MIT"` in `pyproject.toml`.
 - **Copyrighted audio never ships.** The git-ignored `test/` directory holds
@@ -146,7 +171,7 @@ System dependency: `ffmpeg` must be installed wherever Whisper actually runs
 
 ## Testing
 
-Tests are in `tests/` (`test_core.py`, `test_language_vote.py`, `test_accuracy_benchmark.py`, `test_release_notes.py`, `test_remote.py`, `test_server.py`). They exercise the text pipeline (parsing, scoring, DP alignment, formatting) and the library API with synthetic `WordTimestamp` data and an injected fake Whisper model — no audio files or real Whisper model needed. Run with `pytest`.
+Tests are in `tests/` (`test_core.py`, `test_language_vote.py`, `test_accuracy_benchmark.py`, `test_release_notes.py`, `test_docker.py`, `test_remote.py`, `test_server.py`). They exercise the text pipeline (parsing, scoring, DP alignment, formatting) and the library API with synthetic `WordTimestamp` data and an injected fake Whisper model — no audio files or real Whisper model needed. Run with `pytest`.
 
 Test classes:
 - `TestParseLyrics` / `TestParseLyricsText` — lyrics file and in-memory text parsing, blank lines, section headers, punctuation, normalization
@@ -161,6 +186,7 @@ Test classes:
 - `TestCliSummary` — the stderr summary lines, the low-coverage warning, and that stdout stays a clean LRC
 - `TestDefaultModel` — every declared model default is `DEFAULT_MODEL`
 - `test_language_vote.py` — window selection, probability averaging, and the vote's wiring in `Transcriber` (no torch)
+- `test_docker.py` — the container files without a Docker daemon: the entrypoint run with stub executables (env → flags, GPU and cache pre-flight), and consistency between Dockerfile, pinned constraints, publishing workflow, Unraid template, store profile and docs
 - `test_release_notes.py` — the changelog-section extractor (`scripts/release_notes.py`): unwrapping, missing/empty sections, and that every version in the real `CHANGELOG.md` yields notes
 - `test_accuracy_benchmark.py` — the benchmark's metrics, line pairing, download/cache behaviour and CLI on synthetic data (loads `benchmarks/accuracy.py` by path)
 - `TestAlignFacade` — `align()` / `AlignmentResult` end-to-end: all three `lyrics` input forms, prompt toggle, bad-type `TypeError`, and the demucs-missing `ModuleNotFoundError`

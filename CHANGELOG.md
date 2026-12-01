@@ -6,6 +6,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Server container image.** `ghcr.io/wickeddoc/syncalong-server` packages
+  the server half (Whisper, Demucs, ffmpeg, PyTorch with CUDA 13) for NVIDIA
+  GPUs, on Debian stable with Python 3.13. It is configured through
+  environment variables (`SYNCALONG_TOKEN`, `SYNCALONG_MODEL`,
+  `SYNCALONG_DEVICE`, …), keeps model weights in a `/cache` volume, refuses to
+  start with a clear message when it was told to use a GPU it cannot see, and
+  is built, smoke-tested end to end and published for every release. Its
+  dependencies are pinned to the versions the accuracy benchmarks ran with.
+  See the [Docker & Unraid guide](https://syncalong.readthedocs.io/en/latest/docker/).
+- **Unraid template** for that image (`unraid/`), with the GPU settings, a
+  masked token field and the model cache on the appdata share.
+
 ## [2.1.0] — 2026-12-01
 
 The 2.1 release is about **reliability**: syncalong can now measure its own

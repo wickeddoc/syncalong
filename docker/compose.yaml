@@ -1,0 +1,35 @@
+# syncalong server on a Docker host with an NVIDIA GPU.
+#
+#   export SYNCALONG_TOKEN="$(openssl rand -hex 32)"   # generate once, keep it
+#   docker compose -f docker/compose.yaml up -d
+#
+# The host needs the NVIDIA driver (580 or newer) and the NVIDIA Container
+# Toolkit. On Unraid use the template instead — see the documentation:
+# https://syncalong.readthedocs.io/en/latest/docker/
+
+services:
+  syncalong:
+    image: ghcr.io/wickeddoc/syncalong-server:latest
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      # Clients must send the same value (--token / SYNCALONG_TOKEN).
+      SYNCALONG_TOKEN: ${SYNCALONG_TOKEN:?set SYNCALONG_TOKEN to a long random secret}
+      SYNCALONG_MODEL: medium
+      # "cuda" makes the container refuse to start without a usable GPU,
+      # instead of silently transcribing on the CPU.
+      SYNCALONG_DEVICE: cuda
+    volumes:
+      # Model weights are downloaded here on first start (about 1.6 GB).
+      - syncalong-cache:/cache
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+volumes:
+  syncalong-cache:
