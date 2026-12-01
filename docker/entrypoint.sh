@@ -6,7 +6,10 @@
 # touching its command line:
 #
 #   SYNCALONG_TOKEN             shared secret clients must send (read by the
-#                               server itself; never printed here)
+#                               server itself; never printed here). Required:
+#                               the container listens on every interface, so
+#                               it refuses to start open unless
+#   SYNCALONG_ALLOW_UNAUTHENTICATED=true says that is intended
 #   SYNCALONG_MODEL             Whisper model (default: the server's, medium)
 #   SYNCALONG_DEVICE            cuda | cpu (default: cuda if a GPU is visible)
 #   SYNCALONG_VOCAL_SEPARATION  false to refuse Demucs requests (default: true)
@@ -19,6 +22,37 @@ set -eu
 
 if [ "$#" -gt 0 ] && [ "${1#-}" = "$1" ]; then
     exec "$@"
+fi
+
+# Fail closed: this image binds to every interface, and "anyone who can reach
+# the port can use the GPU" must be a decision, never an oversight.
+host="${SYNCALONG_HOST:-0.0.0.0}"
+has_token=false
+if [ -n "${SYNCALONG_TOKEN:-}" ]; then
+    has_token=true
+fi
+for arg in "$@"; do
+    case "$arg" in
+    --token | --token=?*) has_token=true ;;
+    esac
+done
+case "$host" in
+localhost | ::1 | 127.*) reachable=false ;;
+*) reachable=true ;;
+esac
+case "$(printf '%s' "${SYNCALONG_ALLOW_UNAUTHENTICATED:-}" | tr '[:upper:]' '[:lower:]')" in
+true | 1 | yes | on) allow_open=true ;;
+*) allow_open=false ;;
+esac
+if [ "$has_token" = false ] && [ "$reachable" = true ] && [ "$allow_open" = false ]; then
+    cat >&2 <<EOF
+ERROR: no access token is set, so anyone who can reach this container's port
+could use the server and its GPU.
+  - Set SYNCALONG_TOKEN to a long random secret; clients send the same value.
+    Generate one with: openssl rand -hex 32
+  - To run without a token on purpose, set SYNCALONG_ALLOW_UNAUTHENTICATED=true.
+EOF
+    exit 1
 fi
 
 # Model weights are downloaded on first use; without a writable cache every
@@ -62,7 +96,7 @@ EOF
     ;;
 esac
 
-set -- --host "${SYNCALONG_HOST:-0.0.0.0}" --port "${SYNCALONG_PORT:-8000}" \
+set -- --host "$host" --port "${SYNCALONG_PORT:-8000}" \
     ${SYNCALONG_MODEL:+--model "$SYNCALONG_MODEL"} \
     ${device:+--device "$device"} \
     "$@"

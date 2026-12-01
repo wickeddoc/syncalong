@@ -38,6 +38,15 @@ Before submitting:
 3. **Turn on two-factor authentication** for the GitHub account; the store's
    policies require it of maintainers.
 
+## Who can publish the image
+
+The workflow publishes only from the default branch or a `v*` tag, so starting
+it by hand from a feature branch cannot replace a released image. That guards
+against accidents, not against someone with write access to the repository:
+they could change the workflow itself. If the project ever gains collaborators,
+protect the default branch and the `v*` tags, and consider moving the registry
+credential into a protected GitHub environment.
+
 Things that get a template removed later: renaming or transferring the
 repository (the `TemplateURL` breaks), or moving this file without updating
 its `TemplateURL`.

@@ -64,8 +64,11 @@ def entrypoint(tmp_path):
             "PATH": f"{bin_dir}:/usr/bin:/bin",
             "STUB_LOG": str(log),
             "XDG_CACHE_HOME": str(cache),
+            "SYNCALONG_TOKEN": "token-for-tests",
             **env,
         }
+        if environment["SYNCALONG_TOKEN"] is None:
+            del environment["SYNCALONG_TOKEN"]
         completed = subprocess.run(
             ["/bin/sh", str(ENTRYPOINT), *args],
             env=environment,
@@ -134,6 +137,41 @@ class TestEntrypoint:
         assert run.server_started
         assert "s3cret-value" not in run.args
         assert "s3cret-value" not in run.stdout + run.stderr
+
+
+class TestEntrypointRequiresAToken:
+    """The image listens on all interfaces, so it must not start open by accident."""
+
+    @pytest.mark.parametrize("token", [None, ""])
+    def test_refuses_to_start_without_a_token(self, entrypoint, token):
+        run = entrypoint(SYNCALONG_TOKEN=token)
+        assert run.returncode != 0
+        assert not run.server_started
+        assert "SYNCALONG_TOKEN" in run.stderr
+        assert "SYNCALONG_ALLOW_UNAUTHENTICATED" in run.stderr
+
+    def test_a_token_on_the_command_line_counts(self, entrypoint):
+        assert entrypoint("--token", "from-args", SYNCALONG_TOKEN=None).server_started
+        assert entrypoint("--token=from-args", SYNCALONG_TOKEN=None).server_started
+
+    @pytest.mark.parametrize("value", ["true", "TRUE", "1", "yes"])
+    def test_running_open_needs_an_explicit_opt_in(self, entrypoint, value):
+        run = entrypoint(SYNCALONG_TOKEN=None, SYNCALONG_ALLOW_UNAUTHENTICATED=value)
+        assert run.server_started
+
+    @pytest.mark.parametrize("value", ["false", "0", "", "maybe"])
+    def test_anything_else_is_not_an_opt_in(self, entrypoint, value):
+        run = entrypoint(SYNCALONG_TOKEN=None, SYNCALONG_ALLOW_UNAUTHENTICATED=value)
+        assert not run.server_started
+
+    @pytest.mark.parametrize("host", ["127.0.0.1", "localhost", "::1"])
+    def test_loopback_only_needs_no_token(self, entrypoint, host):
+        run = entrypoint(SYNCALONG_TOKEN=None, SYNCALONG_HOST=host)
+        assert run.server_started
+
+    def test_other_commands_do_not_need_a_token(self, entrypoint):
+        run = entrypoint("echo", "ok", SYNCALONG_TOKEN=None)
+        assert run.stdout.strip() == "ok"
 
 
 class TestEntrypointGpuCheck:
@@ -261,7 +299,14 @@ class TestWorkflow:
 
     def test_pull_requests_never_publish(self):
         publish = self.TEXT[self.TEXT.index("- name: Publish") :]
-        assert "if: github.event_name != 'pull_request'" in publish
+        assert "github.event_name != 'pull_request'" in publish
+
+    def test_only_the_default_branch_and_release_tags_publish(self):
+        # A manual run from a feature branch builds and tests, nothing more.
+        publish = self.TEXT[self.TEXT.index("- name: Publish") :]
+        condition = publish[publish.index("if:") : publish.index("env:")]
+        assert "github.event.repository.default_branch" in condition
+        assert "startsWith(github.ref, 'refs/tags/v')" in condition
 
     def test_only_first_party_actions_run_next_to_the_registry_token(self):
         used = re.findall(r"^\s*-?\s*uses:\s*(\S+)", self.TEXT, re.MULTILINE)

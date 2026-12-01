@@ -7,7 +7,8 @@ name: Docker image
 # - The release workflow calls this once the new version is on PyPI.
 # - It can be started by hand for any released version (Actions → Docker image
 #   → Run workflow): to package a version released before this workflow
-#   existed, or to rebuild after a base-image security update.
+#   existed, or to rebuild after a base-image security update. Started from a
+#   branch other than the default one, it builds and tests but does not publish.
 # - Pull requests that touch docker/ get the build and the smoke test, without
 #   publishing anything.
 
@@ -124,11 +125,23 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: docker/smoke-test.sh "$IMAGE:$VERSION"
 
+      # Only the default branch and release tags publish: a manual run from
+      # any other branch builds and tests the image, and stops there.
       - name: Publish
-        if: github.event_name != 'pull_request'
+        if: >-
+          github.event_name != 'pull_request' &&
+          (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) ||
+          startsWith(github.ref, 'refs/tags/v'))
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           echo "$GITHUB_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           docker push --all-tags "$IMAGE"
           docker logout ghcr.io
+
+      - name: Not published
+        if: >-
+          github.event_name != 'pull_request' &&
+          !(github.ref == format('refs/heads/{0}', github.event.repository.default_branch) ||
+          startsWith(github.ref, 'refs/tags/v'))
+        run: echo "::notice::Built and tested, but not published - images are only published from the default branch or a release tag."

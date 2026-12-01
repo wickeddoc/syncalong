@@ -146,7 +146,9 @@ System dependency: `ffmpeg` must be installed wherever Whisper actually runs
   the ML stack to the versions the accuracy benchmarks ran with (PyTorch 2.11
   on **CUDA 13** → host driver ≥ 580, GTX 16 / RTX 20 series or newer).
   `docker/entrypoint.sh` maps `SYNCALONG_*` environment variables to
-  `syncalong-serve` flags, checks that `/cache` (model weights) is writable and,
+  `syncalong-serve` flags, **refuses to start without a token** on a non-loopback
+  bind unless `SYNCALONG_ALLOW_UNAUTHENTICATED=true` (the image fails closed; the
+  bare CLI only warns), checks that `/cache` (model weights) is writable and,
   when `SYNCALONG_DEVICE=cuda`, that PyTorch can actually see a GPU — failing
   with instructions instead of a traceback. The container runs as 99:100
   (Unraid's nobody:users). `docker/smoke-test.sh` is an end-to-end check
@@ -155,8 +157,10 @@ System dependency: `ffmpeg` must be installed wherever Whisper actually runs
 - **Image publishing** (`.github/workflows/docker.yml`): called by the release
   workflow after PyPI, runnable by hand for any released version, and build-only
   on pull requests touching `docker/`. It builds, runs the smoke test on the
-  CPU, then pushes. It deliberately uses **plain `docker` commands and no
-  third-party actions**, and passes every input through `env:` — keep it so.
+  CPU, then pushes — **only from the default branch or a `v*` tag**; a manual
+  run from another branch stops after the test. It deliberately uses **plain
+  `docker` commands and no third-party actions**, and passes every input
+  through `env:` — keep it so.
 - **Unraid** (`unraid/syncalong-server.xml` + icon, and `ca_profile.xml` at the
   repo root, which Community Applications requires there). `tests/test_docker.py`
   checks the template against the image and the store's formal rules;
