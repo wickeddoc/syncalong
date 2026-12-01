@@ -26,30 +26,25 @@ fi
 
 # Fail closed: this image binds to every interface, and "anyone who can reach
 # the port can use the GPU" must be a decision, never an oversight.
-host="${SYNCALONG_HOST:-0.0.0.0}"
-has_token=false
-if [ -n "${SYNCALONG_TOKEN:-}" ]; then
-    has_token=true
-fi
-for arg in "$@"; do
-    case "$arg" in
-    --token | --token=?*) has_token=true ;;
-    esac
-done
-case "$host" in
-localhost | ::1 | 127.*) reachable=false ;;
-*) reachable=true ;;
-esac
+#
+# The check looks at the environment only, on purpose. It does not try to
+# read --token or --host out of the arguments: the server's own parser decides
+# what those mean (the last one wins, options can be abbreviated, values can
+# be empty), and a second, slightly different reading here would be a way
+# round the check. That is sound because no argument can take the token away:
+# syncalong-serve falls back to SYNCALONG_TOKEN whenever --token is empty.
+# For the same reason a loopback bind address is no exemption — an argument
+# could move the server to another address afterwards.
 case "$(printf '%s' "${SYNCALONG_ALLOW_UNAUTHENTICATED:-}" | tr '[:upper:]' '[:lower:]')" in
 true | 1 | yes | on) allow_open=true ;;
 *) allow_open=false ;;
 esac
-if [ "$has_token" = false ] && [ "$reachable" = true ] && [ "$allow_open" = false ]; then
+if [ -z "${SYNCALONG_TOKEN:-}" ] && [ "$allow_open" = false ]; then
     cat >&2 <<EOF
-ERROR: no access token is set, so anyone who can reach this container's port
-could use the server and its GPU.
-  - Set SYNCALONG_TOKEN to a long random secret; clients send the same value.
-    Generate one with: openssl rand -hex 32
+ERROR: SYNCALONG_TOKEN is not set, so anyone who can reach this container's
+port could use the server and its GPU.
+  - Set the SYNCALONG_TOKEN environment variable to a long random secret;
+    clients send the same value. Generate one with: openssl rand -hex 32
   - To run without a token on purpose, set SYNCALONG_ALLOW_UNAUTHENTICATED=true.
 EOF
     exit 1
@@ -96,7 +91,7 @@ EOF
     ;;
 esac
 
-set -- --host "$host" --port "${SYNCALONG_PORT:-8000}" \
+set -- --host "${SYNCALONG_HOST:-0.0.0.0}" --port "${SYNCALONG_PORT:-8000}" \
     ${SYNCALONG_MODEL:+--model "$SYNCALONG_MODEL"} \
     ${device:+--device "$device"} \
     "$@"

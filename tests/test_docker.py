@@ -150,9 +150,27 @@ class TestEntrypointRequiresAToken:
         assert "SYNCALONG_TOKEN" in run.stderr
         assert "SYNCALONG_ALLOW_UNAUTHENTICATED" in run.stderr
 
-    def test_a_token_on_the_command_line_counts(self, entrypoint):
-        assert entrypoint("--token", "from-args", SYNCALONG_TOKEN=None).server_started
-        assert entrypoint("--token=from-args", SYNCALONG_TOKEN=None).server_started
+    @pytest.mark.parametrize(
+        "args",
+        [
+            ("--token", "from-args"),
+            ("--token=from-args",),
+            ("--token", ""),
+            ("--token", "x", "--token="),
+            ("--tok", "abbreviated"),
+        ],
+    )
+    def test_command_line_arguments_cannot_satisfy_the_check(self, entrypoint, args):
+        # The check does not interpret arguments at all: the server's parser
+        # decides what they mean (last one wins, abbreviations, empty values),
+        # and a second, slightly different reading here would be a way round.
+        run = entrypoint(*args, SYNCALONG_TOKEN=None)
+        assert run.returncode != 0
+        assert not run.server_started
+
+    def test_arguments_are_still_passed_on_when_the_token_is_set(self, entrypoint):
+        run = entrypoint("--token", "", SYNCALONG_TOKEN="from-env")
+        assert run.server_started and run.args[-2:] == ["--token", ""]
 
     @pytest.mark.parametrize("value", ["true", "TRUE", "1", "yes"])
     def test_running_open_needs_an_explicit_opt_in(self, entrypoint, value):
@@ -165,9 +183,17 @@ class TestEntrypointRequiresAToken:
         assert not run.server_started
 
     @pytest.mark.parametrize("host", ["127.0.0.1", "localhost", "::1"])
-    def test_loopback_only_needs_no_token(self, entrypoint, host):
+    def test_a_loopback_address_is_no_exemption(self, entrypoint, host):
+        # An argument could move the server to another address afterwards.
         run = entrypoint(SYNCALONG_TOKEN=None, SYNCALONG_HOST=host)
-        assert run.server_started
+        assert not run.server_started
+
+    def test_host_argument_cannot_open_a_loopback_configuration(self, entrypoint):
+        run = entrypoint(
+            "--host", "0.0.0.0", SYNCALONG_TOKEN=None, SYNCALONG_HOST="127.0.0.1"
+        )
+        assert run.returncode != 0
+        assert not run.server_started
 
     def test_other_commands_do_not_need_a_token(self, entrypoint):
         run = entrypoint("echo", "ok", SYNCALONG_TOKEN=None)

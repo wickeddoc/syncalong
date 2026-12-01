@@ -146,9 +146,14 @@ System dependency: `ffmpeg` must be installed wherever Whisper actually runs
   the ML stack to the versions the accuracy benchmarks ran with (PyTorch 2.11
   on **CUDA 13** → host driver ≥ 580, GTX 16 / RTX 20 series or newer).
   `docker/entrypoint.sh` maps `SYNCALONG_*` environment variables to
-  `syncalong-serve` flags, **refuses to start without a token** on a non-loopback
-  bind unless `SYNCALONG_ALLOW_UNAUTHENTICATED=true` (the image fails closed; the
-  bare CLI only warns), checks that `/cache` (model weights) is writable and,
+  `syncalong-serve` flags, **refuses to start unless the `SYNCALONG_TOKEN`
+  environment variable is set** or `SYNCALONG_ALLOW_UNAUTHENTICATED=true` (the
+  image fails closed; the bare CLI only warns). That check reads the environment
+  only and deliberately never interprets `--token`/`--host` arguments — a second
+  reading of what argparse will decide would be a way round it; it is sound
+  because an empty `--token` falls back to the environment's token
+  (`test_an_empty_token_argument_cannot_remove_the_environments_token`). It also
+  checks that `/cache` (model weights) is writable and,
   when `SYNCALONG_DEVICE=cuda`, that PyTorch can actually see a GPU — failing
   with instructions instead of a traceback. The container runs as 99:100
   (Unraid's nobody:users). `docker/smoke-test.sh` is an end-to-end check

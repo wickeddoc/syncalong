@@ -1108,6 +1108,35 @@ class TestServeMain:
         assert recorded["allow_sep"] is False
         assert recorded["run"] == (fake_app, "0.0.0.0", 9000)
 
+    def test_an_empty_token_argument_cannot_remove_the_environments_token(
+        self, monkeypatch
+    ):
+        # The container's start-up check relies on this: it only looks at
+        # SYNCALONG_TOKEN, so no command-line argument may be able to unset it.
+        import uvicorn
+
+        import syncalong.server as server
+        import syncalong.transcribe as tr
+        from syncalong import cli
+
+        seen = {}
+
+        class FakeTranscriber:
+            def __init__(self, model_name, *, device=None):
+                pass
+
+        def fake_create_app(transcriber, *, token=None, allow_vocal_separation=True):
+            seen["token"] = token
+            return object()
+
+        monkeypatch.setattr(tr, "Transcriber", FakeTranscriber)
+        monkeypatch.setattr(server, "create_app", fake_create_app)
+        monkeypatch.setattr(uvicorn, "run", lambda *a, **k: None)
+        monkeypatch.setenv("SYNCALONG_TOKEN", "from-env")
+        for argv in (["--token", ""], ["--token="], ["--token", "x", "--token", ""]):
+            cli.serve_main(argv)
+            assert seen["token"] == "from-env", argv
+
     def _serve(self, monkeypatch, capsys, argv):
         import uvicorn
 

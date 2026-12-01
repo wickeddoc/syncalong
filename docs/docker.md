@@ -60,7 +60,7 @@ Everything is set through environment variables:
 
 | Variable | Meaning | Default |
 | --- | --- | --- |
-| `SYNCALONG_TOKEN` | Shared secret that clients must send. **Required:** the container refuses to start without one. See [Auth & exposure](remote.md#auth-exposure). | none |
+| `SYNCALONG_TOKEN` | Shared secret that clients must send. **Required:** the container refuses to start unless this variable is set (a `--token` argument alone does not count). See [Auth & exposure](remote.md#auth-exposure). | none |
 | `SYNCALONG_ALLOW_UNAUTHENTICATED` | `true` lets the container start without a token, open to anyone who can reach the port. Only for a network you fully trust. | `false` |
 | `SYNCALONG_MODEL` | Whisper model: `medium`, `small`, `turbo`, `large-v2`, … See [Choosing a model](cli.md#choosing-a-model). | `medium` |
 | `SYNCALONG_DEVICE` | `cuda` or `cpu`. With `cuda` the container refuses to start when no GPU is usable, and says why. | `cuda` if a GPU is visible, else `cpu` |
