@@ -19,15 +19,37 @@ import tempfile
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 from starlette.middleware.base import RequestResponseEndpoint
 
 from syncalong.transcribe import DEFAULT_MODEL, Transcriber, detailed_transcription
 
-# The only path served without a token: a liveness probe has no way to carry
-# one. Matched exactly — anything else, including look-alikes, needs the token.
+# The only path served without a token (and only for GET): a liveness probe
+# has no way to carry one. Matched exactly — anything else, including
+# look-alikes, needs the token.
 _OPEN_PATHS = frozenset({"/health"})
+
+
+def _route_path(scope: Any) -> str:
+    """Return the path the router matches a request on.
+
+    Read from the raw ASGI scope, never from ``request.url``: frameworks rebuild
+    that URL from the client's ``Host`` header, so ``Host: x/health?`` could
+    make ``POST /transcribe`` *look* like a request for ``/health``.
+
+    Args:
+        scope: The ASGI connection scope.
+
+    Returns:
+        ``scope["path"]`` relative to the prefix the app is mounted under
+        (``root_path``), which is how the router sees it.
+    """
+    path: str = scope.get("path", "")
+    root_path: str = scope.get("root_path", "")
+    if root_path and path.startswith(root_path + "/"):
+        return path[len(root_path) :]
+    return path
 
 
 def create_app(
@@ -85,19 +107,27 @@ def create_app(
         request: Request, call_next: RequestResponseEndpoint
     ) -> Response:
         """Turn away requests without the token before anything reads them."""
-        # A middleware rather than a check inside the endpoint: FastAPI
+        # A middleware rather than only a check inside the endpoint: FastAPI
         # receives and parses the whole upload before an endpoint (or its
         # dependencies) runs, which would let anyone make the server store
         # arbitrarily large files without ever presenting a token.
-        if request.url.path not in _OPEN_PATHS and not _authorized(
-            request.headers.get("authorization")
-        ):
+        is_open = request.method == "GET" and _route_path(request.scope) in _OPEN_PATHS
+        if not is_open and not _authorized(request.headers.get("authorization")):
             return JSONResponse(
                 {"detail": "invalid or missing token"},
                 status_code=401,
                 headers={"WWW-Authenticate": "Bearer"},
             )
         return await call_next(request)
+
+    def _require_token(request: Request) -> None:
+        """Second, path-independent check on the endpoints that do the work."""
+        if not _authorized(request.headers.get("authorization")):
+            raise HTTPException(
+                status_code=401,
+                detail="invalid or missing token",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
 
     @app.get("/health")
     def health() -> dict[str, Any]:
@@ -107,7 +137,7 @@ def create_app(
             "model": getattr(state["transcriber"], "model_name", None),
         }
 
-    @app.post("/transcribe")
+    @app.post("/transcribe", dependencies=[Depends(_require_token)])
     async def transcribe(
         audio: UploadFile = File(...),  # noqa: B008
         # Optional[...] (not `X | None`) is required here: FastAPI evaluates
