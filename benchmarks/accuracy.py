@@ -61,6 +61,27 @@ DOWNLOAD_ATTEMPTS = 3
 DOWNLOAD_WORKERS = 4
 
 
+def _code_fingerprint() -> str:
+    digest = hashlib.sha256()
+    for module in (
+        syncalong.transcribe,
+        syncalong.vocal_separator,
+        syncalong.lyrics,
+        syncalong.textnorm,
+    ):
+        digest.update(Path(str(module.__file__)).read_bytes())
+    try:
+        digest.update(version("openai-whisper").encode("utf-8"))
+    except PackageNotFoundError:
+        digest.update(b"none")
+    return digest.hexdigest()
+
+
+# Taken once, right after the imports above: it must describe the code this
+# process is actually running, even if the files are edited during a long run.
+_CODE_FINGERPRINT = _code_fingerprint()
+
+
 # ---------------------------------------------------------------------------
 # Dataset index and reference annotations
 # ---------------------------------------------------------------------------
@@ -410,7 +431,8 @@ def cache_key(*, model: str, language: str | None, separate_vocals: bool) -> str
     The key covers the options and the code that produce a transcript — the
     transcription, vocal-separation, lyrics-prompt and text-normalisation
     modules and the installed Whisper version — so changing any of them
-    invalidates cached transcripts, while changes to the aligner do not.
+    invalidates cached transcripts, while changes to the aligner do not. The
+    code is fingerprinted once, when this script is imported.
 
     Args:
         model: Whisper model name.
@@ -420,21 +442,8 @@ def cache_key(*, model: str, language: str | None, separate_vocals: bool) -> str
     Returns:
         A 16-character hexadecimal key.
     """
-    digest = hashlib.sha256()
-    digest.update(json.dumps([model, language, separate_vocals]).encode("utf-8"))
-    for module in (
-        syncalong.transcribe,
-        syncalong.vocal_separator,
-        syncalong.lyrics,
-        syncalong.textnorm,
-    ):
-        digest.update(Path(str(module.__file__)).read_bytes())
-    try:
-        whisper_version = version("openai-whisper")
-    except PackageNotFoundError:
-        whisper_version = "none"
-    digest.update(whisper_version.encode("utf-8"))
-    return digest.hexdigest()[:16]
+    options = json.dumps([model, language, separate_vocals, _CODE_FINGERPRINT])
+    return hashlib.sha256(options.encode("utf-8")).hexdigest()[:16]
 
 
 def _load_transcription(path: Path) -> Transcription | None:

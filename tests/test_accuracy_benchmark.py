@@ -255,6 +255,14 @@ class TestCacheKey:
         }
         assert len(others | {base}) == 4
 
+    def test_key_is_fixed_to_the_code_loaded_at_import(self, monkeypatch):
+        # Editing syncalong while a long run is in flight must not make the
+        # still-running old code store transcripts under the new code's key.
+        before = accuracy.cache_key(model="base", language=None, separate_vocals=False)
+        monkeypatch.setattr(accuracy.Path, "read_bytes", lambda self: b"edited")
+        after = accuracy.cache_key(model="base", language=None, separate_vocals=False)
+        assert after == before
+
 
 class TestMain:
     LINES_CSV = (
