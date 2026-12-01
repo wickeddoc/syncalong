@@ -56,6 +56,25 @@ class WordTimestamp:
         )
 
 
+@dataclass
+class Transcription:
+    """The outcome of transcribing one audio file.
+
+    Attributes:
+        words: Every recognised word, in order, with start/end times.
+        language: Language code the audio was decoded with — the caller's
+            value when one was given, otherwise the detected one. ``None``
+            when the transcriber could not report it.
+        language_probability: Confidence of the detected language (0–1);
+            ``None`` when the language was supplied by the caller or no
+            probability is available.
+    """
+
+    words: list[WordTimestamp]
+    language: str | None = None
+    language_probability: float | None = None
+
+
 def _build_transcribe_options(
     *,
     language: str | None,
@@ -168,6 +187,39 @@ class Transcriber:
             ModuleNotFoundError: If ``separate_vocals`` is ``True`` but the
                 optional ``demucs`` dependency is not installed.
         """
+        return self.transcribe_detailed(
+            audio_path,
+            language=language,
+            initial_prompt=initial_prompt,
+            separate_vocals=separate_vocals,
+        ).words
+
+    def transcribe_detailed(
+        self,
+        audio_path: Path,
+        *,
+        language: str | None = None,
+        initial_prompt: str | None = None,
+        separate_vocals: bool = False,
+    ) -> Transcription:
+        """Transcribe one audio file and report the language that was used.
+
+        Same arguments as :meth:`transcribe`, which returns just the words of
+        this result.
+
+        Args:
+            audio_path: Audio file (any format ffmpeg can decode).
+            language: BCP-47 language code, or ``None`` to auto-detect.
+            initial_prompt: Text to bias the decoder with (e.g. the lyrics).
+            separate_vocals: When ``True``, isolate vocals with Demucs first.
+
+        Returns:
+            The word timestamps together with the decoding language.
+
+        Raises:
+            ModuleNotFoundError: If ``separate_vocals`` is ``True`` but the
+                optional ``demucs`` dependency is not installed.
+        """
         separated: Path | None = None
         if separate_vocals:
             separated = self._separate_vocals(Path(audio_path))
@@ -177,7 +229,10 @@ class Transcriber:
                 language=language, initial_prompt=initial_prompt
             )
             result = self._model.transcribe(str(audio_path), **opts)
-            return _extract_words(result)
+            return Transcription(
+                words=_extract_words(result),
+                language=language or result.get("language"),
+            )
         finally:
             if separated is not None:
                 # Reclaim the demucs stems now — a long-running caller (the
@@ -198,6 +253,74 @@ class Transcriber:
         from syncalong.vocal_separator import separate
 
         return separate(audio_path)
+
+
+def _prefers_detailed(transcriber: object) -> bool:
+    """Decide whether to call ``transcribe_detailed`` on a transcriber object.
+
+    The answer is read off the object's class: ``transcribe_detailed`` must
+    exist, and ``transcribe`` must not have been overridden further down the
+    class hierarchy — a subclass that customises only ``transcribe()`` expects
+    that method to be the one that runs.
+
+    Args:
+        transcriber: Any object implementing ``transcribe(...)``.
+
+    Returns:
+        ``True`` when ``transcribe_detailed`` should be used.
+    """
+    mro = type(transcriber).__mro__
+    detailed = next(
+        (i for i, cls in enumerate(mro) if "transcribe_detailed" in vars(cls)), None
+    )
+    if detailed is None:
+        return False
+    plain = next((i for i, cls in enumerate(mro) if "transcribe" in vars(cls)), None)
+    return plain is None or plain >= detailed
+
+
+def detailed_transcription(
+    transcriber: Any,
+    audio_path: Path,
+    *,
+    language: str | None = None,
+    initial_prompt: str | None = None,
+    separate_vocals: bool = False,
+) -> Transcription:
+    """Transcribe with any transcriber object, keeping language detail if it has it.
+
+    Uses ``transcriber.transcribe_detailed(...)`` when the object's class
+    provides it, and falls back to ``transcriber.transcribe(...)`` for objects
+    that only implement the original interface (or subclasses that override
+    only ``transcribe``). In the fallback case the language is the caller's
+    value, or ``None``.
+
+    Args:
+        transcriber: A :class:`Transcriber`,
+            :class:`~syncalong.remote.RemoteTranscriber`, or any object with a
+            compatible ``transcribe`` method.
+        audio_path: Audio file to transcribe.
+        language: BCP-47 language code, or ``None`` to auto-detect.
+        initial_prompt: Text to bias the decoder with (e.g. the lyrics).
+        separate_vocals: When ``True``, isolate vocals with Demucs first.
+
+    Returns:
+        The transcription, with whatever language detail is available.
+    """
+    if _prefers_detailed(transcriber):
+        return transcriber.transcribe_detailed(
+            audio_path,
+            language=language,
+            initial_prompt=initial_prompt,
+            separate_vocals=separate_vocals,
+        )
+    words = transcriber.transcribe(
+        audio_path,
+        language=language,
+        initial_prompt=initial_prompt,
+        separate_vocals=separate_vocals,
+    )
+    return Transcription(words=words, language=language)
 
 
 def transcribe_audio(

@@ -26,8 +26,10 @@ from syncalong.pipeline import AlignmentResult, align, align_to_lrc
 from syncalong.textnorm import normalize
 from syncalong.transcribe import (
     Transcriber,
+    Transcription,
     WordTimestamp,
     _build_transcribe_options,
+    detailed_transcription,
 )
 
 # ---------------------------------------------------------------------------
@@ -362,6 +364,72 @@ class TestTranscriber:
         with pytest.raises(RuntimeError):
             tx.transcribe(Path("song.mp3"), separate_vocals=True)
         assert cleaned == [Path("/tmp/vocals.wav")]
+
+
+class TestTranscriptionDetail:
+    RESULT = {
+        "language": "de",
+        "segments": [{"words": [{"word": " Hallo", "start": 1.0, "end": 1.5}]}],
+    }
+
+    def test_reports_the_models_language(self):
+        tx = Transcriber(model=_FakeModel(self.RESULT))
+        out = tx.transcribe_detailed(Path("s.mp3"))
+        assert isinstance(out, Transcription)
+        assert [w.word for w in out.words] == ["hallo"]
+        assert (out.language, out.language_probability) == ("de", None)
+
+    def test_callers_language_wins(self):
+        tx = Transcriber(model=_FakeModel(self.RESULT))
+        assert tx.transcribe_detailed(Path("s.mp3"), language="en").language == "en"
+
+    def test_language_unknown_is_none(self):
+        tx = Transcriber(model=_FakeModel({"segments": []}))
+        out = tx.transcribe_detailed(Path("s.mp3"))
+        assert (out.words, out.language) == ([], None)
+
+    def test_transcribe_returns_the_same_words(self):
+        tx = Transcriber(model=_FakeModel(self.RESULT))
+        detailed = tx.transcribe_detailed(Path("s.mp3")).words
+        assert tx.transcribe(Path("s.mp3")) == detailed
+
+    def test_helper_falls_back_to_plain_transcribe(self):
+        class Plain:
+            def transcribe(
+                self,
+                audio_path,
+                *,
+                language=None,
+                initial_prompt=None,
+                separate_vocals=False,
+            ):
+                return [WordTimestamp("hi", "hi", 0.0, 0.5)]
+
+        out = detailed_transcription(Plain(), Path("s.mp3"), language="de")
+        assert out == Transcription([WordTimestamp("hi", "hi", 0.0, 0.5)], "de", None)
+        assert detailed_transcription(Plain(), Path("s.mp3")).language is None
+
+    def test_helper_uses_transcribe_detailed_when_available(self):
+        tx = Transcriber(model=_FakeModel(self.RESULT))
+        assert detailed_transcription(tx, Path("s.mp3")).language == "de"
+
+    def test_subclass_overriding_only_transcribe_is_honoured(self):
+        class Custom(Transcriber):
+            def transcribe(self, audio_path, **kwargs):
+                return [WordTimestamp("mine", "mine", 0.0, 1.0)]
+
+        tx = Custom(model=_FakeModel(self.RESULT))
+        out = detailed_transcription(tx, Path("s.mp3"))
+        assert [w.word for w in out.words] == ["mine"]
+
+    def test_subclass_overriding_only_transcribe_detailed_is_honoured(self):
+        class Custom(Transcriber):
+            def transcribe_detailed(self, audio_path, **kwargs):
+                return Transcription([], "xx", 0.5)
+
+        tx = Custom(model=_FakeModel(self.RESULT))
+        assert detailed_transcription(tx, Path("s.mp3")).language == "xx"
+        assert tx.transcribe(Path("s.mp3")) == []
 
 
 # ---------------------------------------------------------------------------
