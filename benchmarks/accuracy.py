@@ -265,6 +265,9 @@ class Summary:
             (songs with no timed line are left out); ``None`` if there are
             none.
         median_ae: Mean over songs of the per-song median absolute error.
+        typical_ae: Median over songs of the per-song median absolute error —
+            the error on a typical song. Unlike the two means above, it is not
+            moved by a handful of songs that fail outright.
         pco: Mean over songs of the share of lines within
             :data:`PCO_TOLERANCE_S`.
         gross: Mean over songs of the share of gross errors.
@@ -281,6 +284,7 @@ class Summary:
     failed: int
     mean_ae: float | None
     median_ae: float | None
+    typical_ae: float | None
     pco: float
     gross: float
     bad_songs: int
@@ -318,6 +322,7 @@ def summarize(model: str, mode: str, scores: list[SongScore]) -> Summary:
         failed=sum(1 for s in scores if s.timed == 0),
         mean_ae=statistics.fmean(mean_aes) if mean_aes else None,
         median_ae=statistics.fmean(median_aes) if median_aes else None,
+        typical_ae=statistics.median(median_aes) if median_aes else None,
         pco=_mean([s.pco for s in scores]),
         gross=_mean([s.gross for s in scores]),
         bad_songs=sum(1 for s in scores if s.gross > BAD_SONG_SHARE),
@@ -341,15 +346,17 @@ def render_markdown(summaries: list[Summary]) -> str:
         return "–" if value is None else f"{value:.2f} s"
 
     rows = [
-        "| Model | Language | Songs | Failed | Mean AE | Median AE | ≤ 0.3 s | > 2 s "
-        "| Songs > 25% bad | Measured | Word coverage | Wrong language |",
-        "|---|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|",
+        "| Model | Language | Songs | Failed | Mean AE | Median AE | Typical song "
+        "| ≤ 0.3 s | > 2 s | Songs > 25% bad | Measured | Word coverage "
+        "| Wrong language |",
+        "|---|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|",
     ]
     for s in summaries:
         wrong = "–" if s.wrong_language is None else str(s.wrong_language)
         rows.append(
             f"| `{s.model}` | {s.mode} | {s.songs} | {s.failed} "
             f"| {seconds(s.mean_ae)} | {seconds(s.median_ae)} "
+            f"| {seconds(s.typical_ae)} "
             f"| {s.pco:.0%} | {s.gross:.0%} | {s.bad_songs} "
             f"| {s.measured:.0%} | {s.word_coverage:.0%} | {wrong} |"
         )

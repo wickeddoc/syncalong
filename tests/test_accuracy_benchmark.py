@@ -166,20 +166,29 @@ class TestSummarize:
         assert (s.songs, s.failed, s.bad_songs, s.wrong_language) == (3, 1, 2, 1)
         assert s.mean_ae == pytest.approx(2.0)
         assert s.median_ae == pytest.approx(1.0)
+        assert s.typical_ae == pytest.approx(1.0)
         assert s.pco == pytest.approx(0.25)
         assert s.gross == pytest.approx(1.6 / 3)
         assert s.measured == pytest.approx(1.6 / 3)
         assert s.word_coverage == pytest.approx(1.4 / 3)
         assert accuracy.summarize("medium", "true", scores).wrong_language is None
 
+    def test_typical_song_ignores_a_few_disastrous_songs(self):
+        # Per-song medians 0.2, 0.3, 0.4 and one failed song at 40 s: the mean
+        # is dragged to 10 s, the typical (median) song stays at 0.35 s.
+        scores = [self._score(median_ae=m) for m in (0.2, 0.3, 0.4, 40.0)]
+        s = accuracy.summarize("medium", "auto", scores)
+        assert s.median_ae == pytest.approx(10.225)
+        assert s.typical_ae == pytest.approx(0.35)
+
     def test_markdown_has_one_row_per_summary(self):
         summary = accuracy.summarize("medium", "auto", [self._score()])
         rows = accuracy.render_markdown([summary]).strip().splitlines()
         assert rows[0].startswith(
-            "| Model | Language | Songs | Failed | Mean AE | Median AE |"
+            "| Model | Language | Songs | Failed | Mean AE | Median AE | Typical song |"
         )
         assert rows[2].startswith(
-            "| `medium` | auto | 1 | 0 | 1.00 s | 0.50 s | 50% | 10% |"
+            "| `medium` | auto | 1 | 0 | 1.00 s | 0.50 s | 0.50 s | 50% | 10% |"
         )
         assert len(rows) == 3
 
@@ -361,7 +370,7 @@ class TestMain:
         self._dataset(tmp_path)
         self._fake_transcriber(monkeypatch, [], words=[])
         accuracy.main(["--data-dir", str(tmp_path), "--models", "fake"])
-        assert "| `fake` | auto | 1 | 1 | – | – | 0% | 100% | 1 |" in (
+        assert "| `fake` | auto | 1 | 1 | – | – | – | 0% | 100% | 1 |" in (
             capsys.readouterr().out
         )
 

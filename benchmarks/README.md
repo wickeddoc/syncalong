@@ -111,7 +111,12 @@ Each metric is computed per song and then averaged over songs (the convention
 in the lyrics-alignment literature); the definitions follow `mir_eval.alignment`.
 
 - **Mean AE / Median AE** — mean and median absolute error of the line start,
-  in seconds, over the lines that received a timestamp.
+  in seconds, over the lines that received a timestamp, averaged over songs.
+  A few songs that fail outright dominate these averages, and which songs fail
+  varies from run to run (Whisper's decoding is not deterministic on hard
+  audio) — expect them to move by a few tenths of a second between runs.
+- **Typical song** — the *median* over songs of the per-song median error:
+  what a typical song looks like, unaffected by the few failures.
 - **≤ 0.3 s** — share of sung lines within 0.3 s of the annotation.
 - **> 2 s** — share of sung lines more than 2 s off (gross errors). A sung line
   with no timestamp counts as a miss for the first and as a gross error here.
@@ -123,6 +128,9 @@ in the lyrics-alignment literature); the definitions follow `mir_eval.alignment`
 - **Word coverage** — share of lyric words found in the transcript.
 - **Wrong language** — songs decoded in a language other than their own
   (`auto` mode only).
+
+The share columns are stable to about one percentage point between runs; use
+them (and *Typical song*) to compare two versions of the code.
 
 These are **line-level** numbers. Published lyrics-alignment results score
 *word* onsets, so they are not directly comparable.
