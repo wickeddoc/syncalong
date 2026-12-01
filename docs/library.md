@@ -23,14 +23,22 @@ pipeline and returns a structured
 import syncalong
 from pathlib import Path
 
-tx = syncalong.Transcriber(model_name="base")   # load the model once
+tx = syncalong.Transcriber()                    # load the model once (medium)
 
 res = syncalong.align(Path("lyrics.txt"), "song.mp3", transcriber=tx)
 
 print(res.lrc)            # the LRC document, as a string
 res.timed_lines           # [(LyricLine, 12.3), (LyricLine, None), ...]
-res.matched, res.total    # e.g. (28, 30) — lines that got a timestamp / all lines
+res.measured, res.sung    # e.g. (28, 30) — sung lines actually heard in the audio
+res.word_coverage         # e.g. 0.93 — share of lyric words found; < 0.7 is a red flag
+res.language              # e.g. "en" — the language Whisper decoded with
 ```
+
+!!! tip "Judge a result by `measured` and `word_coverage`"
+    `matched` counts every line that *has* a timestamp, including the
+    estimated ones, so it equals the number of sung lines for a perfect result
+    and for a badly wrong one alike. See
+    [Is the result any good?](#is-the-result-any-good) below.
 
 ### The `lyrics` argument is type-driven
 
@@ -56,8 +64,8 @@ res.matched, res.total    # e.g. (28, 30) — lines that got a timestamp / all l
 | Argument | Meaning | Default |
 | --- | --- | --- |
 | `transcriber` | A pre-loaded [`Transcriber`](reference/transcribe.md#syncalong.transcribe.Transcriber) to reuse. If `None`, one is built from `model_name`. | `None` |
-| `model_name` | Whisper model to load when `transcriber` is `None`. | `"base"` |
-| `language` | BCP-47 language code, or `None` to auto-detect. | `None` |
+| `model_name` | Whisper model to load when `transcriber` is `None`. | `"medium"` |
+| `language` | BCP-47 language code, or `None` to detect it from the whole song. | `None` |
 | `use_lyrics_prompt` | Bias Whisper with the lyrics text. | `True` |
 | `threshold` | Minimum fuzzy score (0–100) to accept a word match. | `55.0` |
 | `separate_vocals` | Isolate vocals with Demucs first (needs the extra). | `False` |
@@ -120,8 +128,40 @@ for line, ts in res.timed_lines:
     when = f"{ts:6.2f}s" if ts is not None else "  --  "
     print(f"{when}  {line.raw}")
 
-print(f"{res.matched}/{res.total} lines aligned")
+print(f"{res.measured}/{res.sung} sung lines measured")
 ```
+
+### Is the result any good?
+
+syncalong times a line from its own words when it can (**measured**), and
+otherwise estimates it from its neighbours (**interpolated** or
+**extrapolated** — see
+[How it works](how-it-works.md#measured-vs-estimated)). Estimates are often
+seconds off, so the result tells you which is which:
+
+| Field | Meaning |
+| --- | --- |
+| `sung` | Non-blank lines. |
+| `measured` | Sung lines timed from their own matched words. |
+| `estimated` | Sung lines whose time was interpolated or extrapolated. |
+| `word_coverage` | Share of lyric words found in the transcript (0–1). |
+| `language` | Language the audio was decoded with (given or detected), or `None` if the transcriber did not report it. |
+| `lines` | One [`TimedLine`](reference/align.md#syncalong.align.TimedLine) per lyric line. |
+| `matched`, `total` | Lines with a timestamp (measured *and* estimated) and all lines. Kept for compatibility. |
+
+```python
+if res.word_coverage < 0.7:
+    print("warning: Whisper heard little of these lyrics — check the result")
+
+for item in res.lines:
+    if item.source in ("interpolated", "extrapolated"):
+        print(f"estimated: {item.line.raw!r} at {item.timestamp:.1f}s")
+```
+
+Each `TimedLine` has the `line`, its `timestamp`, the `source` of that
+timestamp (`"matched"`, `"interpolated"`, `"extrapolated"`, or `None` when the
+line has no timestamp) and `matched_words`. The library never prints or warns
+on its own; the 70% rule of thumb is what the CLI uses for its warning.
 
 ## Assembling the pipeline yourself
 
@@ -139,7 +179,7 @@ from syncalong import (
 )
 
 lines = parse_lyrics(Path("lyrics.txt"))
-tx = Transcriber(model_name="base")
+tx = Transcriber()
 
 transcript = tx.transcribe(
     Path("song.mp3"),
@@ -152,6 +192,25 @@ lrc = format_lrc(timed)
 
 You could, for example, swap in your own transcript (any
 `list[WordTimestamp]`) and reuse only the aligner and formatter.
+
+Two richer variants of these building blocks carry the detail the facade
+reports:
+
+- [`align_lines()`](reference/align.md#syncalong.align.align_lines) returns a
+  `TimedLine` per lyric line instead of a bare `(line, timestamp)` pair.
+- [`Transcriber.transcribe_detailed()`](reference/transcribe.md#syncalong.transcribe.Transcriber.transcribe_detailed)
+  (also on `RemoteTranscriber`) returns a
+  [`Transcription`](reference/transcribe.md#syncalong.transcribe.Transcription):
+  the words plus the `language` used and, when it was detected, its
+  `language_probability`.
+
+### Language detection
+
+When you pass no `language`, `Transcriber` detects it from the **whole song**
+rather than from Whisper's default first 30 seconds: it averages Whisper's
+language probabilities over up to eight windows spread across the file. Pass
+`language="de"` to skip the detection. A model object you inject that has no
+`detect_language` method is called exactly as before.
 
 ## Injecting a Whisper model
 

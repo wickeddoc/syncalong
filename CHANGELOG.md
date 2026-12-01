@@ -6,6 +6,75 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.1.0] — unreleased
+
+The 2.1 release is about **reliability**: syncalong can now measure its own
+accuracy, no longer mis-detects the language of songs with an intro, and tells
+you honestly which lines it actually heard. Alignment itself is unchanged — the
+same transcript still produces the same timestamps.
+
+### Added
+
+- **Accuracy benchmark** (`benchmarks/accuracy.py`). Runs the real pipeline over
+  the public JamendoLyrics dataset (79 songs, four languages, hand-annotated
+  line timings) and reports line-start error per Whisper model: mean and median
+  absolute error, share of lines within 0.3 s, gross errors (> 2 s), and more.
+  The dataset is downloaded into `~/.cache/syncalong/` at run time and never
+  committed. Results are on the
+  [benchmarks page](https://syncalong.readthedocs.io/en/latest/benchmarks/).
+- **Measured vs. estimated lines.** `AlignmentResult` gains `measured` (lines
+  timed from their own words), `estimated` (lines interpolated or extrapolated
+  from neighbours — often seconds off), `sung`, `word_coverage` (share of lyric
+  words found in the audio), `language`, and `lines` (per-line detail). New
+  public names: `TimedLine`, `align_lines()` and `Transcription`.
+- **`transcribe_detailed()`** on `Transcriber` and `RemoteTranscriber`: like
+  `transcribe()`, but returns a `Transcription` with the language Whisper
+  decoded with and, when it was detected, its probability.
+- **Server:** the `/transcribe` response carries `language` and
+  `language_probability`. Purely additive — 2.0 clients and servers keep
+  working with 2.1 counterparts.
+- **Low-coverage warning.** When fewer than 70% of the lyric words were found
+  in the audio, the CLI warns on stderr that the timestamps are probably
+  unreliable and names the remedies. The LRC is still written and the exit
+  code stays 0. The library never prints; read `word_coverage`.
+
+### Changed
+
+- **Language detection uses the whole song.** When no language is given,
+  syncalong averages Whisper's language probabilities over up to eight
+  30-second windows spread across the file instead of relying on the first 30
+  seconds (in music, often an intro). On the benchmark this cuts wrong-language
+  songs from 9–15 of 79 to 0–2 for every model from `base` up, and removes a
+  third to a half of the gross errors for `small` and larger. An explicit `-l`
+  / `language=` skips the detection, and English-only models decode English.
+- **The default Whisper model is now `medium`** (was `base`), everywhere a
+  default is declared: `syncalong -m`, `syncalong-serve -m`, `align()`,
+  `Transcriber()`, `transcribe_audio()` and `create_app()`. On the benchmark
+  `medium` places 56% of lines within 0.3 s of the truth, against 33% for
+  `base`, with 10% instead of 17% of lines more than 2 s off. The cost:
+  a 1.5 GB first-run download, about 5 GB of VRAM, and roughly eleven times
+  `base`'s run time on a CPU. Pass `-m small` for a faster CPU run, or
+  `-m base` for the old default.
+- **CLI summary.** The closing line on stderr changes from
+  `Done — 33/40 lines matched.` to the language used and
+  `Done — 30 of 33 sung lines measured, 3 estimated.` stdout (the LRC) is
+  unchanged.
+- `AlignmentResult.matched` keeps its value but is now documented precisely:
+  it counts every line that has a timestamp, *including estimated ones*, so it
+  cannot distinguish a good result from a bad one. Use `measured`.
+- `benchmarks/benchmark.py` reports speed only; its "Matched" column is gone.
+
+### Fixed
+
+- **Documentation claims that rested on the match count.** The benchmarks page
+  concluded that every model placed lines equally well and that vocal
+  separation made no difference, from a count that is the same for a perfect
+  and a badly wrong result. Those sections are replaced by measured accuracy.
+- The docs said the lyrics prompt biases Whisper "toward the correct words";
+  it only conditions the first 30 seconds of a song.
+- The vocal-separation docstring no longer claims it "dramatically improves"
+  accuracy.
+
 ## [2.0.1] — 2026-07-24
 
 ### Fixed

@@ -16,10 +16,21 @@ lyrics file ─► parse ─────────┘
 [`WordTimestamp`](reference/transcribe.md#syncalong.transcribe.WordTimestamp)
 records — each a word plus its start/end time in seconds.
 
-Two decisions make this robust on music:
+Three decisions make this robust on music:
 
+- **Language from the whole song.** On its own, Whisper detects the language
+  from the first 30 seconds — which in music is often an instrumental intro,
+  and a wrong language produces a transcript the aligner cannot match. When you
+  don't name the language, syncalong instead runs Whisper's language detection
+  on up to eight 30-second windows spread across the song and averages the
+  probabilities. On the [accuracy benchmark](benchmarks.md#accuracy) this cuts
+  wrong-language songs from roughly one in eight to almost none. Naming the
+  language (`-l` / `language=`) skips the detection; English-only models
+  (`small.en`, …) always decode English.
 - **Lyrics as a decoding prompt.** The beginning of your lyrics is passed to
   Whisper as an `initial_prompt`, biasing the decoder toward the correct words.
+  Its reach is limited: because each 30-second window is decoded independently
+  (next point), the prompt only conditions the **first** window of the song.
   (Disable with `--no-lyrics-prompt` / `use_lyrics_prompt=False`.)
 - **No conditioning on previous text.** `condition_on_previous_text=False`
   avoids the repetition/hallucination loops Whisper is prone to on songs with
@@ -70,9 +81,9 @@ milliseconds for a typical song.
 
 ## 4. Map to lines and fill gaps
 
-Each lyric line takes the timestamp of its **earliest matched word**. Then two
-passes ensure every sung line gets a time, because untagged lines are dropped by
-many LRC players:
+Each lyric line takes the timestamp of its **earliest matched word** — these
+are the **measured** lines. Then two passes give every other sung line an
+**estimated** time, because untagged lines are dropped by many LRC players:
 
 - **Interpolation.** An unmatched line sitting between two matched lines gets a
   linearly interpolated timestamp.
@@ -81,6 +92,31 @@ many LRC players:
   anchors.
 
 As long as at least one line matched, every non-blank line comes out timed.
+
+### Measured vs. estimated
+
+The two kinds of timestamp are not equally trustworthy. A measured line was
+heard in the audio; an estimated line is a guess that the singer spread the
+missing lines evenly between two anchors — and a line usually went unmatched
+precisely because something unusual happens there (an instrumental break, a
+passage Whisper could not transcribe). On the
+[accuracy benchmark](benchmarks.md#accuracy), most estimated lines are more
+than two seconds off, against a few percent of measured ones.
+
+That is why syncalong reports them separately:
+
+- the CLI summary reads `Done — 30 of 33 sung lines measured, 3 estimated.`;
+- [`AlignmentResult`](reference/pipeline.md#syncalong.pipeline.AlignmentResult)
+  carries `measured`, `estimated` and, per line, a
+  [`TimedLine`](reference/align.md#syncalong.align.TimedLine) with its
+  `source` (`"matched"`, `"interpolated"` or `"extrapolated"`) and the number
+  of words that matched;
+- `word_coverage` — the share of lyric words found in the transcript — sums up
+  how much of the song was heard at all. Below about 70% results are often
+  unreliable, and the CLI prints a warning.
+
+The LRC output itself is the same either way: estimated lines keep their time
+tags.
 
 ## 5. Format
 
