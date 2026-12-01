@@ -10,7 +10,7 @@ import pytest
 
 from syncalong import remote
 from syncalong.remote import RemoteTranscriber
-from syncalong.transcribe import WordTimestamp
+from syncalong.transcribe import Transcription, WordTimestamp
 
 
 class _FakeResponse:
@@ -122,3 +122,22 @@ class TestRemoteTranscriber:
         assert "could not reach" in message
         assert "http://gpu:8000/transcribe" in message  # names the target URL
         assert "connection refused" in message  # includes the underlying reason
+
+    WORDS = [{"word": "hi", "raw": "Hi", "start": 0.1, "end": 0.4}]
+
+    def test_detailed_reads_language_from_the_server(self, tmp_path, monkeypatch):
+        audio = tmp_path / "s.mp3"
+        audio.write_bytes(b"\x00")
+        payload = {"words": self.WORDS, "language": "es", "language_probability": 0.91}
+        _patch_urlopen(monkeypatch, payload, {})
+        out = RemoteTranscriber("http://gpu:8000").transcribe_detailed(audio)
+        assert out == Transcription([WordTimestamp("hi", "Hi", 0.1, 0.4)], "es", 0.91)
+
+    def test_detailed_against_an_old_server(self, tmp_path, monkeypatch):
+        audio = tmp_path / "s.mp3"
+        audio.write_bytes(b"\x00")
+        _patch_urlopen(monkeypatch, {"words": self.WORDS}, {})
+        tx = RemoteTranscriber("http://gpu:8000")
+        assert tx.transcribe_detailed(audio).language is None
+        out = tx.transcribe_detailed(audio, language="en")
+        assert (out.language, out.language_probability) == ("en", None)

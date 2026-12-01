@@ -5,7 +5,7 @@ from __future__ import annotations
 from fastapi.testclient import TestClient
 
 from syncalong.server import create_app
-from syncalong.transcribe import WordTimestamp
+from syncalong.transcribe import Transcription, WordTimestamp
 
 
 class _FakeTranscriber:
@@ -64,6 +64,39 @@ class TestTranscribeEndpoint:
             "initial_prompt": "x",
             "separate_vocals": True,
         }
+
+    def test_reports_callers_language_for_a_plain_transcriber(self):
+        body = (
+            _client()
+            .post(
+                "/transcribe",
+                files={"audio": ("s.mp3", b"\x00")},
+                data={"language": "en"},
+            )
+            .json()
+        )
+        assert (body["language"], body["language_probability"]) == ("en", None)
+
+    def test_language_keys_are_null_when_unknown(self):
+        body = _client().post("/transcribe", files={"audio": ("s.mp3", b"\x00")}).json()
+        assert body["language"] is None and body["language_probability"] is None
+
+    def test_reports_detected_language(self):
+        class _Detailed(_FakeTranscriber):
+            def transcribe_detailed(
+                self,
+                audio_path,
+                *,
+                language=None,
+                initial_prompt=None,
+                separate_vocals=False,
+            ):
+                return Transcription(self.transcribe(audio_path), "es", 0.91)
+
+        client = TestClient(create_app(_Detailed()))
+        body = client.post("/transcribe", files={"audio": ("s.mp3", b"\x00")}).json()
+        assert (body["language"], body["language_probability"]) == ("es", 0.91)
+        assert body["words"][0]["word"] == "hello"
 
 
 class TestAuth:
