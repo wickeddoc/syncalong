@@ -209,8 +209,9 @@ reports:
 When you pass no `language`, `Transcriber` detects it from the **whole song**
 rather than from Whisper's default first 30 seconds: it averages Whisper's
 language probabilities over up to eight windows spread across the file. Pass
-`language="de"` to skip the detection. A model object you inject that has no
-`detect_language` method is called exactly as before.
+`language="de"` to skip the detection. An injected model object that is not a
+multilingual Whisper model — a test double, for instance — is called exactly
+as before and never reaches Whisper.
 
 ## Injecting a Whisper model
 

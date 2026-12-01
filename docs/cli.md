@@ -110,8 +110,9 @@ Done — 30 of 33 sung lines measured, 3 estimated.
 ```
 
 - **Language** — the language Whisper decoded with: `(detected, p=…)` when
-  syncalong worked it out from the song, `(given)` when you passed `-l`. If it
-  is wrong, the whole result is wrong: re-run with `-l`.
+  syncalong worked it out from the song, `(given)` when you passed `-l`, and
+  no remark for an English-only model. If it is wrong, the whole result is
+  wrong: re-run with `-l`.
 - **Measured** lines were timed from their own words, heard in the audio.
 - **Estimated** lines were not heard; their time is interpolated between
   neighbours and is often seconds off. A handful is normal; many means trouble.
@@ -121,7 +122,7 @@ follows:
 
 ```text
 WARNING: only 41% of the lyric words were found in the audio; the timestamps are probably unreliable.
-Try a larger model (-m), an explicit language (-l), or --separate-vocals.
+Try another model (-m), an explicit language (-l), or --separate-vocals.
 ```
 
 The LRC is still written and the exit code is still 0 — the warning is advice,
@@ -145,7 +146,8 @@ precisely it places the lines it gets right. Measured on 79 songs (see
 
 `medium` is a 1.5 GB download on first use and runs roughly eleven times slower
 than `base` on a CPU — about 80 seconds for a four-minute song on a fast
-16-core desktop, and several times that on a laptop. If that is too slow, use
+16-core desktop (plus about 7 for detecting the language, unless you pass
+`-l`), and several times that on a laptop. If that is too slow, use
 `-m small`, or run Whisper on a GPU machine with
 [remote transcription](remote.md).
 
@@ -166,8 +168,8 @@ Start from the summary on stderr (see [Reading the summary](#reading-the-summary
   summaries. On the benchmark it tightened timing a little overall (61% instead
   of 56% of lines within 0.3 s with `medium`) but it helped some songs and hurt
   others, so it is something to try, not a default.
-- **One song stubbornly bad?** Try another model on it. `medium` and `turbo`
-  tend to fail on different songs.
+- **One song stubbornly bad?** Try another model on it. On the benchmark, most
+  of the songs `medium` got badly wrong came out fine with `turbo`.
 - **Lines consistently a little early or late?** That is the model, not your
   lyrics — `medium` has the smallest offset.
 - **`--threshold`** decides how similar a heard word must be to a lyric word

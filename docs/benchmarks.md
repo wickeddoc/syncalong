@@ -56,7 +56,7 @@ What the numbers say:
 - **`medium` places lines far more precisely than any other model** — 56% of
   lines within 0.3 s, against 21–41% for the rest — which is why it is the
   default. The reason is a quirk of Whisper's word timestamps: every model
-  marks words *early*, by an amount that depends on the model. Among lines timed
+  from `base` up marks words *early*, by an amount that depends on the model. Among lines timed
   from their own words, the median offset is −0.10 s for `medium`, but −0.27 s
   for `base` and `large-v2`, −0.31 s for `small`, −0.35 s for `turbo` and
   −0.52 s for `large-v3`.
@@ -80,7 +80,8 @@ What the numbers say:
     The repeat also showed the two models failing differently: `medium` breaks
     the *same* seven or eight songs every time, while `turbo`'s two or three
     are different songs on each run. If a particular song comes out badly with
-    `medium`, trying `-m turbo` on it is worthwhile — and the other way round.
+    `medium`, trying `-m turbo` on it is worthwhile: most of the songs `medium`
+    broke were fine with `turbo`.
 
 ### Whole-song language detection (new in 2.1)
 
@@ -191,8 +192,10 @@ and the gap widens sharply with model size.
       60 GB RAM.
     - **Stack:** PyTorch 2.11 (CUDA 13), openai-whisper 20250625, Python 3.14.
     - **Method:** the real `Transcriber` with the lyrics prompt on and
-      `word_timestamps=True`, as of syncalong 2.0 (2.1 adds whole-song language
-      detection: a few extra encoder passes per song). GPU = fastest of two timed passes
+      `word_timestamps=True`, as of syncalong 2.0. Since 2.1 the language is
+      detected from the whole song unless you pass `-l`, which adds roughly a
+      tenth to these times: for this track about 0.5 s on the GPU (`medium`),
+      and 2.5 s (`small`) or 7.5 s (`medium`) on the CPU. GPU = fastest of two timed passes
       (CUDA-synchronized); CPU = a single pass. Weights are pre-cached, so load
       times are disk reads, not downloads.
     - **Reproduce:** `python benchmarks/benchmark.py AUDIO LYRICS` — see
@@ -274,7 +277,8 @@ without `--separate-vocals`:
 
 Timing gets somewhat tighter overall, but separation is not a rescue for songs
 that go wrong: it repaired four of the broken songs and broke five others, and
-song by song it made 16 clearly better and 9 clearly worse. Reach for it when a
+counting a song as changed when its share of lines more than 2 s off moves by
+over five points, it made 16 better and 9 worse. Reach for it when a
 particular track aligns poorly and compare the two results — not as a default.
 (One model, one pass over the dataset.)
 

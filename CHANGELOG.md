@@ -44,7 +44,7 @@ same transcript still produces the same timestamps.
   syncalong averages Whisper's language probabilities over up to eight
   30-second windows spread across the file instead of relying on the first 30
   seconds (in music, often an intro). On the benchmark this cuts wrong-language
-  songs from 9–15 of 79 to 0–2 for every model from `base` up, and removes a
+  songs from 9–13 of 79 to 0–2 for every model from `base` up, and removes a
   third to a half of the gross errors for `small` and larger. An explicit `-l`
   / `language=` skips the detection, and English-only models decode English.
 - **The default Whisper model is now `medium`** (was `base`), everywhere a
@@ -54,7 +54,10 @@ same transcript still produces the same timestamps.
   `base`, with 10% instead of 17% of lines more than 2 s off. The cost:
   a 1.5 GB first-run download, about 5 GB of VRAM, and roughly eleven times
   `base`'s run time on a CPU. Pass `-m small` for a faster CPU run, or
-  `-m base` for the old default.
+  `-m base` for the old default. `medium` is the most *precise* model, not the
+  most *robust* one: it badly mis-times 7–8 of the benchmark's 79 songs, where
+  `turbo` does so on 2–3 — but `turbo` places only 34% of lines within 0.3 s.
+  If a song comes out wrong, `-m turbo` is worth a try.
 - **CLI summary.** The closing line on stderr changes from
   `Done — 33/40 lines matched.` to the language used and
   `Done — 30 of 33 sung lines measured, 3 estimated.` stdout (the LRC) is
