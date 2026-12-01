@@ -4,6 +4,11 @@ Run with the ``syncalong-serve`` console script (installed by the ``server``
 extra) or ``uvicorn syncalong.server:app``. The heavy Whisper model is loaded
 lazily on first use, so importing this module stays torch-free and testable
 with an injected fake transcriber.
+
+Access control is one shared bearer token (``--token`` / ``SYNCALONG_TOKEN``).
+When one is set, every request except ``GET /health`` must carry it, and a
+request without it is turned away *before* its body is read — an unauthorised
+client cannot make the server receive, store or parse an upload.
 """
 
 from __future__ import annotations
@@ -14,9 +19,15 @@ import tempfile
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import JSONResponse, Response
+from starlette.middleware.base import RequestResponseEndpoint
 
 from syncalong.transcribe import DEFAULT_MODEL, Transcriber, detailed_transcription
+
+# The only path served without a token: a liveness probe has no way to carry
+# one. Matched exactly — anything else, including look-alikes, needs the token.
+_OPEN_PATHS = frozenset({"/health"})
 
 
 def create_app(
@@ -37,7 +48,10 @@ def create_app(
             ``SYNCALONG_MODEL`` / ``SYNCALONG_DEVICE`` env vars). Injecting a
             fake keeps tests torch-free.
         token: Optional shared token. When set (or ``SYNCALONG_TOKEN`` is set),
-            requests must send ``Authorization: Bearer <token>``.
+            every request except ``GET /health`` must send
+            ``Authorization: Bearer <token>``; others get HTTP 401 before
+            their body is read. With no token, the server is open to anyone
+            who can reach it.
         model_name: Whisper model to load lazily when ``transcriber`` is None.
         device: Torch device for the lazily-loaded model (e.g. ``cuda``).
         allow_vocal_separation: When ``False``, reject ``separate_vocals``
@@ -57,15 +71,33 @@ def create_app(
             )
         return state["transcriber"]
 
-    def _check_auth(authorization: str | None) -> None:
+    def _authorized(authorization: str | None) -> bool:
         configured = token or os.environ.get("SYNCALONG_TOKEN")
         if not configured:
-            return
+            return True
         expected = f"Bearer {configured}"
-        if authorization is None or not hmac.compare_digest(
+        return authorization is not None and hmac.compare_digest(
             authorization.encode("utf-8"), expected.encode("utf-8")
+        )
+
+    @app.middleware("http")
+    async def require_token(
+        request: Request, call_next: RequestResponseEndpoint
+    ) -> Response:
+        """Turn away requests without the token before anything reads them."""
+        # A middleware rather than a check inside the endpoint: FastAPI
+        # receives and parses the whole upload before an endpoint (or its
+        # dependencies) runs, which would let anyone make the server store
+        # arbitrarily large files without ever presenting a token.
+        if request.url.path not in _OPEN_PATHS and not _authorized(
+            request.headers.get("authorization")
         ):
-            raise HTTPException(status_code=401, detail="invalid or missing token")
+            return JSONResponse(
+                {"detail": "invalid or missing token"},
+                status_code=401,
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        return await call_next(request)
 
     @app.get("/health")
     def health() -> dict[str, Any]:
@@ -86,14 +118,12 @@ def create_app(
         language: Optional[str] = Form(None),  # noqa: UP045
         initial_prompt: Optional[str] = Form(None),  # noqa: UP045
         separate_vocals: bool = Form(False),
-        authorization: Optional[str] = Header(None),  # noqa: UP045
     ) -> dict[str, Any]:
         """Transcribe an uploaded audio file into word timestamps.
 
         The response also carries the decoding ``language`` and, when it was
         detected, its ``language_probability`` (both ``null`` when unknown).
         """
-        _check_auth(authorization)
         if separate_vocals and not allow_vocal_separation:
             raise HTTPException(
                 status_code=400, detail="vocal separation is disabled on this server"

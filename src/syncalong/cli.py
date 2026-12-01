@@ -306,6 +306,18 @@ def main(argv: list[str] | None = None) -> None:
     print("\n" + "\n".join(summary), file=sys.stderr)
 
 
+def _is_loopback(host: str) -> bool:
+    """Report whether a bind address is only reachable from this machine.
+
+    Args:
+        host: The address the server binds to.
+
+    Returns:
+        ``True`` for ``localhost`` and the IPv4/IPv6 loopback addresses.
+    """
+    return host in ("localhost", "::1") or host.startswith("127.")
+
+
 def serve_main(argv: list[str] | None = None) -> None:
     """Run the syncalong transcription server (``syncalong-serve``).
 
@@ -367,5 +379,15 @@ def serve_main(argv: list[str] | None = None) -> None:
         token=token,
         allow_vocal_separation=not args.no_vocal_separation,
     )
+    if token:
+        print("Auth: bearer token required.", file=sys.stderr)
+    elif not _is_loopback(args.host):
+        print(
+            f"WARNING: no token set — anyone who can reach {args.host}:{args.port} "
+            "can use this server.\n"
+            "Set one with --token or $SYNCALONG_TOKEN; clients send the same "
+            "value with --token.",
+            file=sys.stderr,
+        )
     print(f"Serving on http://{args.host}:{args.port} …", file=sys.stderr)
     uvicorn.run(app, host=args.host, port=args.port)

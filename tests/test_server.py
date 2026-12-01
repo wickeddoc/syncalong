@@ -126,6 +126,70 @@ class TestAuth:
         resp = _client().post("/transcribe", files={"audio": ("s.mp3", b"\x00")})
         assert resp.status_code == 200
 
+    def test_token_from_the_environment(self, monkeypatch):
+        monkeypatch.setenv("SYNCALONG_TOKEN", "envsecret")
+        client = _client()
+        upload = {"audio": ("s.mp3", b"\x00")}
+        assert client.post("/transcribe", files=upload).status_code == 401
+        headers = {"Authorization": "Bearer envsecret"}
+        assert (
+            client.post("/transcribe", files=upload, headers=headers).status_code == 200
+        )
+
+    def test_rejected_before_the_request_is_looked_at(self):
+        # Without a valid token the server must not validate, parse or even
+        # read what was sent: a request with no file, or with a garbage body,
+        # gets the same 401 as any other.
+        client = _client(token="secret")
+        assert client.post("/transcribe").status_code == 401
+        garbage = client.post(
+            "/transcribe",
+            content=b"garbage",
+            headers={"Content-Type": "multipart/form-data; boundary=x"},
+        )
+        assert garbage.status_code == 401
+
+    def test_upload_is_not_read_without_a_valid_token(self, monkeypatch):
+        from starlette.requests import Request
+
+        reads = []
+        original = Request.form
+
+        def spy(self, *args, **kwargs):
+            reads.append(self.url.path)
+            return original(self, *args, **kwargs)
+
+        monkeypatch.setattr(Request, "form", spy)
+        client = _client(token="secret")
+        upload = {"audio": ("s.mp3", b"\x00")}
+        assert client.post("/transcribe", files=upload).status_code == 401
+        assert reads == []
+        headers = {"Authorization": "Bearer secret"}
+        assert (
+            client.post("/transcribe", files=upload, headers=headers).status_code == 200
+        )
+        assert reads == ["/transcribe"]
+
+    def test_rejection_names_the_scheme(self):
+        resp = _client(token="secret").post("/transcribe")
+        assert resp.headers["WWW-Authenticate"] == "Bearer"
+        assert resp.json() == {"detail": "invalid or missing token"}
+
+    def test_api_docs_require_the_token(self):
+        client = _client(token="secret")
+        headers = {"Authorization": "Bearer secret"}
+        for path in ("/docs", "/openapi.json", "/redoc"):
+            assert client.get(path).status_code == 401
+            assert client.get(path, headers=headers).status_code == 200
+
+    def test_health_never_requires_the_token(self):
+        assert _client(token="secret").get("/health").status_code == 200
+
+    def test_only_the_exact_health_path_is_open(self):
+        client = _client(token="secret")
+        for path in ("/health/", "//health", "/health/../transcribe", "/HEALTH"):
+            assert client.get(path, follow_redirects=False).status_code == 401
+
 
 class TestVocalSeparationErrors:
     def test_demucs_missing_returns_400(self):

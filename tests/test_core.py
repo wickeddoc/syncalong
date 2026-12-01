@@ -1108,6 +1108,48 @@ class TestServeMain:
         assert recorded["allow_sep"] is False
         assert recorded["run"] == (fake_app, "0.0.0.0", 9000)
 
+    def _serve(self, monkeypatch, capsys, argv):
+        import uvicorn
+
+        import syncalong.server as server
+        import syncalong.transcribe as tr
+        from syncalong import cli
+
+        class FakeTranscriber:
+            def __init__(self, model_name, *, device=None):
+                pass
+
+        monkeypatch.setattr(tr, "Transcriber", FakeTranscriber)
+        monkeypatch.setattr(server, "create_app", lambda *a, **k: object())
+        monkeypatch.setattr(uvicorn, "run", lambda *a, **k: None)
+        cli.serve_main(argv)
+        return capsys.readouterr().err
+
+    def test_warns_when_reachable_from_the_network_without_a_token(
+        self, monkeypatch, capsys
+    ):
+        err = self._serve(monkeypatch, capsys, ["--host", "0.0.0.0", "--port", "9000"])
+        assert "WARNING: no token set" in err
+        assert "0.0.0.0:9000" in err
+        assert "--token" in err and "SYNCALONG_TOKEN" in err
+
+    def test_no_warning_with_a_token(self, monkeypatch, capsys):
+        err = self._serve(monkeypatch, capsys, ["--host", "0.0.0.0", "--token", "sek"])
+        assert "WARNING" not in err
+        assert "Auth: bearer token required" in err
+        assert "sek" not in err  # the secret itself is never printed
+
+    def test_token_from_the_environment_counts(self, monkeypatch, capsys):
+        monkeypatch.setenv("SYNCALONG_TOKEN", "envsek")
+        err = self._serve(monkeypatch, capsys, ["--host", "0.0.0.0"])
+        assert "WARNING" not in err
+        assert "Auth: bearer token required" in err
+
+    @pytest.mark.parametrize("host", ["127.0.0.1", "localhost", "::1", "127.0.1.1"])
+    def test_no_warning_on_loopback(self, monkeypatch, capsys, host):
+        err = self._serve(monkeypatch, capsys, ["--host", host])
+        assert "WARNING" not in err
+
 
 class TestDefaultModel:
     def test_every_default_is_medium(self):

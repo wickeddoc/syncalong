@@ -89,7 +89,8 @@ server ([`syncalong.server`](reference/server.md)) exposes two endpoints.
 
 Liveness probe. Returns the loaded model name (`null` until the model is loaded
 — it loads lazily on the first `/transcribe` unless preloaded by
-`syncalong-serve`). Never requires auth.
+`syncalong-serve`). Never requires auth — it is the only endpoint that doesn't
+when a token is set.
 
 ```json
 { "status": "ok", "model": "medium" }
@@ -137,7 +138,7 @@ Error responses carry a JSON `{"detail": "…"}` body:
 | Status | When |
 | --- | --- |
 | `400` | `separate_vocals` requested but disabled (`--no-vocal-separation`) or Demucs isn't installed on the server. |
-| `401` | A token is configured and the request's bearer token is missing or wrong. |
+| `401` | A token is configured and the request's bearer token is missing or wrong. Sent before the upload is read. |
 
 A one-shot `curl` equivalent of the client:
 
@@ -157,12 +158,40 @@ curl -sS http://gpu-box:8000/transcribe \
 
 ## Auth & exposure
 
-Set a shared token to require `Authorization: Bearer <token>`:
+**Without a token the server is open:** anyone who can reach its port can make
+it transcribe. Access control is one shared secret, sent by clients as
+`Authorization: Bearer <token>`. Set it on the server through the environment:
 
 ```bash
-syncalong-serve --token "$(openssl rand -hex 16)"
+export SYNCALONG_TOKEN="$(openssl rand -hex 32)"   # generate once, keep it
+syncalong-serve --model medium --host 0.0.0.0 --device cuda
 ```
 
-There is no TLS in-process. On a trusted LAN, bind to a private interface. If
-you expose the server beyond the LAN, put it behind a TLS-terminating reverse
-proxy (Caddy, nginx) and keep the token set.
+and give clients the same value:
+
+```bash
+export SYNCALONG_TOKEN="…the same value…"
+syncalong song.txt song.mp3 --server http://gpu-box:8000 > song.lrc
+```
+
+`--token` works on both sides too, but a secret on the command line is visible
+to other users of that machine (`ps`), so the environment variable is the
+better habit. In code: `RemoteTranscriber(url, token=…)`.
+
+What the token covers:
+
+- **Everything except `GET /health`.** That includes `/transcribe` and the
+  interactive API pages (`/docs`, `/redoc`, `/openapi.json`).
+- **Rejected before the upload is read.** A request without the right token
+  gets `401` immediately; the server does not receive, store or parse its body.
+- **Startup tells you where you stand.** `syncalong-serve` prints
+  `Auth: bearer token required.` when a token is set, and a `WARNING` when it
+  is about to listen on a non-local address without one.
+
+The token is a single shared secret, not per-user accounts — rotate it by
+restarting the server with a new value.
+
+There is no TLS in-process, so on its own the token travels in clear text. On
+a trusted LAN, bind to a private interface. If you expose the server beyond the
+LAN, put it behind a TLS-terminating reverse proxy (Caddy, nginx) and keep the
+token set.
