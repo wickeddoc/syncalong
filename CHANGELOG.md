@@ -16,8 +16,10 @@ same transcript still produces the same timestamps.
 ### Upgrading from 2.0
 
 No code changes are required: every 2.0 call keeps working, and 2.0 clients and
-servers interoperate with 2.1 ones. Three things behave differently:
+servers interoperate with 2.1 ones. Four things are different:
 
+- **Python 3.11 or newer is required** (was 3.9). On Python 3.9 or 3.10, both
+  past their end of life, `pip` keeps installing syncalong 2.0.1.
 - **The first run downloads the `medium` model (about 1.5 GB)** and runs slower
   than before, especially on a CPU. Pass `-m base` (or `model_name="base"`) to
   keep the old model, or `-m small` as a faster middle ground. A server started
@@ -78,6 +80,9 @@ servers interoperate with 2.1 ones. Three things behave differently:
   most *robust* one: it badly mis-times 7–8 of the benchmark's 79 songs, where
   `turbo` does so on 2–3 — but `turbo` places only 34% of lines within 0.3 s.
   If a song comes out wrong, `-m turbo` is worth a try.
+- **Minimum Python is 3.11** (was 3.9); 3.9 and 3.10 have reached end of life.
+  The suite is tested on 3.11, 3.12 and 3.13, and 3.13 — the Python of Debian
+  stable — is the reference version used for linting, docs and release builds.
 - **CLI summary.** The closing line on stderr changes from
   `Done — 33/40 lines matched.` to the language used and
   `Done — 30 of 33 sung lines measured, 3 estimated.` stdout (the LRC) is

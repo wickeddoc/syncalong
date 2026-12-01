@@ -2,7 +2,9 @@
 
 ## Requirements
 
-- **Python 3.9 or newer**
+- **Python 3.11 or newer.** 3.13 — the Python of Debian stable — is the
+  reference version: lint, docs and releases are built with it, and the test
+  suite runs on 3.11, 3.12 and 3.13.
 - **[ffmpeg](https://ffmpeg.org/)** — must be installed wherever Whisper
   actually runs: the local machine, if using the `whisper` extra, or the GPU
   `server` box. It is a system package, not a Python one:

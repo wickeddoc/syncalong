@@ -17,7 +17,7 @@ import hmac
 import os
 import tempfile
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
@@ -140,13 +140,8 @@ def create_app(
     @app.post("/transcribe", dependencies=[Depends(_require_token)])
     async def transcribe(
         audio: UploadFile = File(...),  # noqa: B008
-        # Optional[...] (not `X | None`) is required here: FastAPI evaluates
-        # these annotations at runtime via typing.get_type_hints() to build
-        # its request model, and PEP 604's `X | None` runtime `|` operator on
-        # types only exists on Python 3.10+, which would break this project's
-        # declared `requires-python = ">=3.9"`.
-        language: Optional[str] = Form(None),  # noqa: UP045
-        initial_prompt: Optional[str] = Form(None),  # noqa: UP045
+        language: str | None = Form(None),
+        initial_prompt: str | None = Form(None),
         separate_vocals: bool = Form(False),
     ) -> dict[str, Any]:
         """Transcribe an uploaded audio file into word timestamps.

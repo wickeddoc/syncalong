@@ -17,7 +17,8 @@ sequence alignment to map those words back onto your lyrics.
 
 ## Prerequisites
 
-- **Python 3.9+**
+- **Python 3.11 or newer** (3.13 recommended — it is the reference version
+  the project is developed and released with)
 - **ffmpeg** — must be installed wherever Whisper actually runs: the local
   machine, if using the `whisper` extra, or the GPU `server` box.
   Install via your package manager (`apt install ffmpeg`, `brew install ffmpeg`, etc.)

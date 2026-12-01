@@ -18,7 +18,7 @@ jobs:
           fetch-depth: 0 # setuptools-scm derives the version from the pushed tag
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.13"
       # Done first on purpose: a tag whose version has no CHANGELOG.md section
       # fails here, before anything is built or published.
       - name: Extract release notes from the changelog

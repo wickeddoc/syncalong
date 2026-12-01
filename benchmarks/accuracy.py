@@ -170,7 +170,7 @@ def pair_lines(
     sung = [line for line in lines if not line.line.is_blank]
     if len(sung) != len(reference):
         return None
-    return list(zip(sung, reference))
+    return list(zip(sung, reference, strict=True))
 
 
 # ---------------------------------------------------------------------------

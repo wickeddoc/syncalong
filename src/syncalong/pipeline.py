@@ -4,15 +4,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Union
+from typing import Any
 
 from syncalong.align import TimedLine, align_lines
 from syncalong.formatter import format_lrc
 from syncalong.lyrics import LyricLine, lyrics_prompt, parse_lyrics, parse_lyrics_text
 from syncalong.transcribe import DEFAULT_MODEL, Transcriber, detailed_transcription
 
-LyricsInput = Union[str, Path, list[LyricLine]]
-AudioInput = Union[str, Path]
+LyricsInput = str | Path | list[LyricLine]
+AudioInput = str | Path
 
 
 @dataclass
