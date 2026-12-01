@@ -7,13 +7,17 @@ than a package module, so it is loaded by path.
 from __future__ import annotations
 
 import importlib.util
+import io
+import json
 import sys
+import urllib.error
 from pathlib import Path
 
 import pytest
 
 from syncalong.align import TimedLine
 from syncalong.lyrics import parse_lyrics_text
+from syncalong.transcribe import Transcription, WordTimestamp
 
 _SCRIPT = Path(__file__).parent.parent / "benchmarks" / "accuracy.py"
 _SPEC = importlib.util.spec_from_file_location("accuracy_benchmark", _SCRIPT)
@@ -178,3 +182,186 @@ class TestSummarize:
             "| `medium` | auto | 1 | 0 | 1.00 s | 0.50 s | 50% | 10% |"
         )
         assert len(rows) == 3
+
+
+# ---------------------------------------------------------------------------
+# Download, transcript cache and command line
+# ---------------------------------------------------------------------------
+
+
+def _no_network(*args, **kwargs):
+    pytest.fail("unexpected network access")
+
+
+class TestFetch:
+    def test_existing_file_is_not_downloaded(self, tmp_path, monkeypatch):
+        (tmp_path / "lyrics").mkdir()
+        (tmp_path / "lyrics" / "x.txt").write_text("hi", encoding="utf-8")
+        monkeypatch.setattr(accuracy.urllib.request, "urlopen", _no_network)
+        assert accuracy.fetch(tmp_path, "lyrics/x.txt") == tmp_path / "lyrics" / "x.txt"
+
+    def test_downloads_from_the_pinned_revision(self, tmp_path, monkeypatch):
+        seen = []
+
+        def fake_urlopen(url, timeout=None):
+            seen.append(url if isinstance(url, str) else url.full_url)
+            return io.BytesIO(b"data")
+
+        monkeypatch.setattr(accuracy.urllib.request, "urlopen", fake_urlopen)
+        path = accuracy.fetch(tmp_path, "lyrics/a b.txt")
+        assert path.read_bytes() == b"data"
+        assert seen == [f"{accuracy.BASE_URL}/{accuracy.REVISION}/lyrics/a%20b.txt"]
+
+    def test_failed_download_leaves_no_file(self, tmp_path, monkeypatch):
+        attempts = []
+
+        def boom(url, timeout=None):
+            attempts.append(url)
+            raise urllib.error.URLError("down")
+
+        monkeypatch.setattr(accuracy.urllib.request, "urlopen", boom)
+        monkeypatch.setattr(accuracy.time, "sleep", lambda seconds: None)
+        with pytest.raises(urllib.error.URLError):
+            accuracy.fetch(tmp_path, "lyrics/x.txt")
+        assert len(attempts) == 3
+        assert [p for p in tmp_path.rglob("*") if p.is_file()] == []
+
+    def test_interrupted_download_leaves_no_complete_looking_file(
+        self, tmp_path, monkeypatch
+    ):
+        class Truncated(io.BytesIO):
+            def read(self, *args):
+                raise ConnectionResetError("dropped mid-transfer")
+
+        monkeypatch.setattr(
+            accuracy.urllib.request, "urlopen", lambda url, timeout=None: Truncated()
+        )
+        monkeypatch.setattr(accuracy.time, "sleep", lambda seconds: None)
+        with pytest.raises(ConnectionResetError):
+            accuracy.fetch(tmp_path, "subsets/en/mp3/x.mp3")
+        assert not (tmp_path / "subsets" / "en" / "mp3" / "x.mp3").exists()
+
+
+class TestCacheKey:
+    def test_key_depends_on_options(self):
+        base = accuracy.cache_key(model="base", language=None, separate_vocals=False)
+        again = accuracy.cache_key(model="base", language=None, separate_vocals=False)
+        assert base == again
+        assert len(base) == 16
+        others = {
+            accuracy.cache_key(model="small", language=None, separate_vocals=False),
+            accuracy.cache_key(model="base", language="en", separate_vocals=False),
+            accuracy.cache_key(model="base", language=None, separate_vocals=True),
+        }
+        assert len(others | {base}) == 4
+
+
+class TestMain:
+    LINES_CSV = (
+        "start_time,end_time,lyrics_line\n"
+        "1.0,2.0,hello world\n"
+        "4.2,5.0,goodbye moon\n"
+    )
+
+    def _dataset(self, root, lines_csv=LINES_CSV):
+        (root / "JamendoLyrics.csv").write_text(
+            "Filepath,Language\nSong.mp3,English\n", encoding="utf-8"
+        )
+        files = {
+            "lyrics/Song.txt": "hello world\n\ngoodbye moon\n",
+            "annotations/lines/Song.csv": lines_csv,
+        }
+        for rel, text in files.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text(text, encoding="utf-8")
+        audio = root / "subsets" / "en" / "mp3" / "Song.mp3"
+        audio.parent.mkdir(parents=True)
+        audio.write_bytes(b"\x00")
+
+    def _fake_transcriber(self, monkeypatch, calls, words=None):
+        if words is None:
+            words = [("hello", 1.0), ("world", 1.5), ("goodbye", 4.0), ("moon", 4.5)]
+
+        class Fake:
+            def __init__(self, model_name, *, device=None):
+                pass
+
+            def transcribe_detailed(
+                self,
+                audio_path,
+                *,
+                language=None,
+                initial_prompt=None,
+                separate_vocals=False,
+            ):
+                calls.append((language, initial_prompt))
+                stamped = [WordTimestamp(w, w, s, s + 0.4) for w, s in words]
+                return Transcription(stamped, "en", 0.9)
+
+        monkeypatch.setattr(accuracy, "Transcriber", Fake)
+        monkeypatch.setattr(accuracy.urllib.request, "urlopen", _no_network)
+
+    def test_end_to_end_with_cache(self, tmp_path, monkeypatch, capsys):
+        self._dataset(tmp_path)
+        calls = []
+        self._fake_transcriber(monkeypatch, calls)
+        out_json = tmp_path / "out.json"
+        out_md = tmp_path / "out.md"
+        argv = ["--data-dir", str(tmp_path), "--models", "fake"]
+        argv += ["--json", str(out_json), "--markdown", str(out_md)]
+        accuracy.main(argv)
+        accuracy.main(argv)  # second run is served from the transcript cache
+        assert calls == [(None, "hello world goodbye moon")]
+        report = json.loads(out_json.read_text(encoding="utf-8"))
+        assert report["revision"] == accuracy.REVISION
+        run = report["runs"][0]
+        assert (run["model"], run["mode"]) == ("fake", "auto")
+        assert run["summary"]["songs"] == 1
+        assert run["summary"]["wrong_language"] == 0
+        assert run["songs"][0]["mean_ae"] == pytest.approx(0.1)
+        stdout = capsys.readouterr().out
+        assert "| `fake` | auto | 1 | 0 |" in stdout
+        assert "| `fake` | auto | 1 | 0 |" in out_md.read_text(encoding="utf-8")
+
+    def test_true_language_mode_pins_the_dataset_language(self, tmp_path, monkeypatch):
+        self._dataset(tmp_path)
+        calls = []
+        self._fake_transcriber(monkeypatch, calls)
+        argv = ["--data-dir", str(tmp_path), "--models", "fake", "--no-cache"]
+        accuracy.main([*argv, "--language", "true"])
+        assert calls[0][0] == "en"
+
+    def test_no_cache_transcribes_again(self, tmp_path, monkeypatch):
+        self._dataset(tmp_path)
+        calls = []
+        self._fake_transcriber(monkeypatch, calls)
+        argv = ["--data-dir", str(tmp_path), "--models", "fake"]
+        accuracy.main(argv)
+        accuracy.main([*argv, "--no-cache"])
+        assert len(calls) == 2
+
+    def test_line_count_mismatch_skips_the_song(self, tmp_path, monkeypatch, capsys):
+        one_row = "start_time,end_time,lyrics_line\n1.0,2.0,hello world\n"
+        self._dataset(tmp_path, lines_csv=one_row)
+        self._fake_transcriber(monkeypatch, [])
+        accuracy.main(["--data-dir", str(tmp_path), "--models", "fake"])
+        captured = capsys.readouterr()
+        assert "Song: lyric and annotation line counts differ; skipped" in captured.err
+        assert "| `fake` | auto | 0 |" in captured.out
+
+    def test_song_without_output_counts_as_failed(self, tmp_path, monkeypatch, capsys):
+        self._dataset(tmp_path)
+        self._fake_transcriber(monkeypatch, [], words=[])
+        accuracy.main(["--data-dir", str(tmp_path), "--models", "fake"])
+        assert "| `fake` | auto | 1 | 1 | – | – | 0% | 100% | 1 |" in (
+            capsys.readouterr().out
+        )
+
+    def test_language_filter_and_limit(self, tmp_path, monkeypatch, capsys):
+        self._dataset(tmp_path)
+        self._fake_transcriber(monkeypatch, [])
+        base = ["--data-dir", str(tmp_path), "--models", "fake"]
+        accuracy.main([*base, "--languages", "de"])
+        assert "| `fake` | auto | 0 |" in capsys.readouterr().out
+        accuracy.main([*base, "--limit", "0"])
+        assert "| `fake` | auto | 0 |" in capsys.readouterr().out

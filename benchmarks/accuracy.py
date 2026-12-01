@@ -19,12 +19,30 @@ Example:
 
 from __future__ import annotations
 
+import argparse
 import csv
+import hashlib
+import json
+import shutil
 import statistics
-from dataclasses import dataclass
+import sys
+import time
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, dataclass
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
-from syncalong.align import TimedLine
+import syncalong.lyrics
+import syncalong.textnorm
+import syncalong.transcribe
+import syncalong.vocal_separator
+from syncalong.align import TimedLine, align_lines
+from syncalong.lyrics import lyrics_prompt, parse_lyrics
+from syncalong.transcribe import Transcriber, Transcription, WordTimestamp
+
+DEFAULT_MODELS = ["tiny", "base", "small", "medium", "turbo", "large-v2", "large-v3"]
 
 REVISION = "de188c963fd4539bc769b3feb83582e5a9595e36"
 BASE_URL = "https://huggingface.co/datasets/jamendolyrics/jamendolyrics/resolve"
@@ -38,6 +56,9 @@ GROSS_ERROR_S = 2.0
 
 BAD_SONG_SHARE = 0.25
 """A song counts as bad when more than this share of its lines are gross errors."""
+
+DOWNLOAD_ATTEMPTS = 3
+DOWNLOAD_WORKERS = 4
 
 
 # ---------------------------------------------------------------------------
@@ -312,3 +333,307 @@ def render_markdown(summaries: list[Summary]) -> str:
             f"| {s.measured:.0%} | {s.word_coverage:.0%} | {wrong} |"
         )
     return "\n".join(rows) + "\n"
+
+
+# ---------------------------------------------------------------------------
+# Dataset download
+# ---------------------------------------------------------------------------
+
+
+def default_data_dir() -> Path:
+    """Return the default dataset cache directory.
+
+    Returns:
+        ``~/.cache/syncalong/jamendolyrics/<revision>`` — outside any
+        repository, because the audio and lyrics must never be committed.
+    """
+    return Path.home() / ".cache" / "syncalong" / "jamendolyrics" / REVISION
+
+
+def fetch(data_dir: Path, rel_path: str) -> Path:
+    """Return the local copy of one dataset file, downloading it if missing.
+
+    The file is written under a temporary name and renamed only once it is
+    complete, so an interrupted download never leaves a file that looks
+    whole.
+
+    Args:
+        data_dir: Dataset cache directory.
+        rel_path: Path of the file inside the dataset repository.
+
+    Returns:
+        The local path, ``data_dir / rel_path``.
+
+    Raises:
+        OSError: If the download still fails after
+            :data:`DOWNLOAD_ATTEMPTS` attempts.
+    """
+    target = data_dir / rel_path
+    if target.exists():
+        return target
+    target.parent.mkdir(parents=True, exist_ok=True)
+    url = f"{BASE_URL}/{REVISION}/{urllib.parse.quote(rel_path)}"
+    part = target.with_name(target.name + ".part")
+    for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
+        try:
+            response = urllib.request.urlopen(url, timeout=60)
+            with response, open(part, "wb") as out:
+                shutil.copyfileobj(response, out)
+            part.replace(target)
+            break
+        except OSError:
+            part.unlink(missing_ok=True)
+            if attempt == DOWNLOAD_ATTEMPTS:
+                raise
+            time.sleep(2 * attempt)
+    return target
+
+
+def _fetch_songs(data_dir: Path, songs: list[Song]) -> None:
+    rel_paths = [path for song in songs for path in remote_paths(song).values()]
+    missing = [path for path in rel_paths if not (data_dir / path).exists()]
+    if not missing:
+        return
+    print(f"Downloading {len(missing)} dataset files to {data_dir} …", file=sys.stderr)
+    with ThreadPoolExecutor(max_workers=DOWNLOAD_WORKERS) as pool:
+        list(pool.map(lambda path: fetch(data_dir, path), missing))
+
+
+# ---------------------------------------------------------------------------
+# Transcript cache
+# ---------------------------------------------------------------------------
+
+
+def cache_key(*, model: str, language: str | None, separate_vocals: bool) -> str:
+    """Return the cache key for one transcription configuration.
+
+    The key covers the options and the code that produce a transcript — the
+    transcription, vocal-separation, lyrics-prompt and text-normalisation
+    modules and the installed Whisper version — so changing any of them
+    invalidates cached transcripts, while changes to the aligner do not.
+
+    Args:
+        model: Whisper model name.
+        language: Language passed to the transcriber (``None`` = detect).
+        separate_vocals: Whether vocals are isolated first.
+
+    Returns:
+        A 16-character hexadecimal key.
+    """
+    digest = hashlib.sha256()
+    digest.update(json.dumps([model, language, separate_vocals]).encode("utf-8"))
+    for module in (
+        syncalong.transcribe,
+        syncalong.vocal_separator,
+        syncalong.lyrics,
+        syncalong.textnorm,
+    ):
+        digest.update(Path(str(module.__file__)).read_bytes())
+    try:
+        whisper_version = version("openai-whisper")
+    except PackageNotFoundError:
+        whisper_version = "none"
+    digest.update(whisper_version.encode("utf-8"))
+    return digest.hexdigest()[:16]
+
+
+def _load_transcription(path: Path) -> Transcription | None:
+    if not path.exists():
+        return None
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return Transcription(
+        words=[WordTimestamp.from_dict(word) for word in data["words"]],
+        language=data.get("language"),
+        language_probability=data.get("language_probability"),
+    )
+
+
+def _store_transcription(path: Path, transcription: Transcription) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = {
+        "words": [word.to_dict() for word in transcription.words],
+        "language": transcription.language,
+        "language_probability": transcription.language_probability,
+    }
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# Running the benchmark
+# ---------------------------------------------------------------------------
+
+
+def evaluate(
+    model: str,
+    songs: list[Song],
+    data_dir: Path,
+    *,
+    mode: str,
+    device: str | None = None,
+    separate_vocals: bool = False,
+    use_cache: bool = True,
+) -> list[SongScore]:
+    """Score every song with one Whisper model.
+
+    Args:
+        model: Whisper model name.
+        songs: Songs to score; their files must already be in ``data_dir``.
+        data_dir: Dataset cache directory.
+        mode: ``"auto"`` to let syncalong detect the language (what users
+            get), or ``"true"`` to pin the dataset's language.
+        device: Torch device for Whisper, or ``None`` for its default.
+        separate_vocals: Isolate vocals with Demucs before transcribing.
+        use_cache: Reuse cached transcripts; when ``False`` every song is
+            transcribed again (and the cache refreshed).
+
+    Returns:
+        One score per song whose lyrics line up with its annotation.
+    """
+    transcriber = None
+    scores: list[SongScore] = []
+    for number, song in enumerate(songs, start=1):
+        paths = {kind: data_dir / rel for kind, rel in remote_paths(song).items()}
+        lyric_lines = parse_lyrics(paths["lyrics"])
+        language = song.language if mode == "true" else None
+        key = cache_key(model=model, language=language, separate_vocals=separate_vocals)
+        cache_file = data_dir / "transcripts" / model / f"{song.stem}.{key}.json"
+
+        transcription = _load_transcription(cache_file) if use_cache else None
+        if transcription is None:
+            if transcriber is None:
+                print(f"Loading Whisper model '{model}' …", file=sys.stderr)
+                transcriber = Transcriber(model, device=device)
+            transcription = transcriber.transcribe_detailed(
+                paths["audio"],
+                language=language,
+                initial_prompt=lyrics_prompt(lyric_lines),
+                separate_vocals=separate_vocals,
+            )
+            _store_transcription(cache_file, transcription)
+
+        lines = align_lines(lyric_lines, transcription.words)
+        pairs = pair_lines(lines, read_reference(paths["lines"]))
+        if pairs is None:
+            print(
+                f"warning: {song.stem}: lyric and annotation line counts differ; "
+                "skipped",
+                file=sys.stderr,
+            )
+            continue
+        score = score_song(song, pairs, detected=transcription.language)
+        scores.append(score)
+        median = "–" if score.median_ae is None else f"{score.median_ae:.2f} s"
+        print(
+            f"[{model} {number}/{len(songs)}] {song.stem}: median {median}, "
+            f"coverage {score.word_coverage:.0%}, language {score.detected}",
+            file=sys.stderr,
+        )
+    return scores
+
+
+def main(argv: list[str] | None = None) -> None:
+    """Run the accuracy benchmark from the command line.
+
+    Args:
+        argv: Argument vector; defaults to ``sys.argv`` when ``None``.
+    """
+    parser = argparse.ArgumentParser(
+        description="Measure syncalong's line-timing accuracy on JamendoLyrics."
+    )
+    parser.add_argument(
+        "--models", nargs="+", default=DEFAULT_MODELS, help="Whisper models to score."
+    )
+    parser.add_argument(
+        "--languages",
+        nargs="+",
+        choices=sorted(LANGUAGE_CODES.values()),
+        default=None,
+        help="Only score songs in these languages (default: all four).",
+    )
+    parser.add_argument(
+        "--limit", type=int, default=None, help="Only score the first N songs."
+    )
+    parser.add_argument(
+        "--language",
+        choices=["auto", "true"],
+        default="auto",
+        help=(
+            "auto: let syncalong detect the language, as users get it (default). "
+            "true: pin the dataset's language, isolating alignment quality."
+        ),
+    )
+    parser.add_argument(
+        "--device", default=None, help="Torch device, e.g. 'cuda' (default: auto)."
+    )
+    parser.add_argument(
+        "--separate-vocals",
+        action="store_true",
+        help="Isolate vocals with Demucs before transcribing.",
+    )
+    parser.add_argument(
+        "--data-dir",
+        type=Path,
+        default=None,
+        help="Dataset cache directory (default: ~/.cache/syncalong/jamendolyrics/…).",
+    )
+    parser.add_argument(
+        "--markdown", type=Path, default=None, help="Also write the table here."
+    )
+    parser.add_argument(
+        "--json", type=Path, default=None, help="Write per-song results here."
+    )
+    parser.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="Transcribe again instead of reusing cached transcripts.",
+    )
+    args = parser.parse_args(argv)
+
+    data_dir = args.data_dir or default_data_dir()
+    songs = read_index(fetch(data_dir, "JamendoLyrics.csv"))
+    if args.languages:
+        songs = [song for song in songs if song.language in args.languages]
+    if args.limit is not None:
+        songs = songs[: args.limit]
+    _fetch_songs(data_dir, songs)
+
+    runs = []
+    summaries = []
+    for model in args.models:
+        scores = evaluate(
+            model,
+            songs,
+            data_dir,
+            mode=args.language,
+            device=args.device,
+            separate_vocals=args.separate_vocals,
+            use_cache=not args.no_cache,
+        )
+        summary = summarize(model, args.language, scores)
+        summaries.append(summary)
+        runs.append(
+            {
+                "model": model,
+                "mode": args.language,
+                "summary": asdict(summary),
+                "songs": [asdict(score) for score in scores],
+            }
+        )
+
+    table = render_markdown(summaries)
+    sys.stdout.write(table)
+    if args.markdown:
+        args.markdown.parent.mkdir(parents=True, exist_ok=True)
+        args.markdown.write_text(table, encoding="utf-8")
+    if args.json:
+        args.json.parent.mkdir(parents=True, exist_ok=True)
+        report = {
+            "revision": REVISION,
+            "separate_vocals": args.separate_vocals,
+            "runs": runs,
+        }
+        args.json.write_text(json.dumps(report, indent=2), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()
