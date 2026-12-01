@@ -16,14 +16,14 @@ from typing import Any, Optional
 
 from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
 
-from syncalong.transcribe import Transcriber, detailed_transcription
+from syncalong.transcribe import DEFAULT_MODEL, Transcriber, detailed_transcription
 
 
 def create_app(
     transcriber: Any = None,
     *,
     token: str | None = None,
-    model_name: str = "base",
+    model_name: str = DEFAULT_MODEL,
     device: str | None = None,
     allow_vocal_separation: bool = True,
 ) -> FastAPI:

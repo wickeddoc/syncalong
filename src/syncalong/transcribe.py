@@ -8,6 +8,15 @@ from typing import Any
 
 from syncalong.textnorm import normalize
 
+DEFAULT_MODEL = "medium"
+"""Whisper model used when none is named.
+
+``medium`` places lyric lines markedly more precisely than the smaller models
+and than ``turbo``/``large-v3`` on the accuracy benchmark, at the cost of a
+1.5 GB download and slow CPU runs — ``small`` is the faster choice without a
+GPU.
+"""
+
 
 @dataclass
 class WordTimestamp:
@@ -225,7 +234,8 @@ class Transcriber:
     Args:
         model_name: Whisper model size or variant (``tiny``, ``base``,
             ``small``, ``medium``, ``large``, ``turbo``, ``small.en``,
-            ``large-v3``, ...). Ignored when ``model`` is provided.
+            ``large-v3``, ...); defaults to :data:`DEFAULT_MODEL`. Ignored
+            when ``model`` is provided.
         model: A preloaded Whisper model object. When given it is used as-is
             and ``model_name`` is not loaded — useful for sharing an
             already-loaded model or injecting a test double.
@@ -234,7 +244,11 @@ class Transcriber:
     """
 
     def __init__(
-        self, model_name: str = "base", *, model: Any = None, device: str | None = None
+        self,
+        model_name: str = DEFAULT_MODEL,
+        *,
+        model: Any = None,
+        device: str | None = None,
     ):
         """Initialize the transcriber, loading a Whisper model if none is given.
 
@@ -452,7 +466,7 @@ def detailed_transcription(
 def transcribe_audio(
     audio_path: Path,
     *,
-    model_name: str = "base",
+    model_name: str = DEFAULT_MODEL,
     language: str | None = None,
     initial_prompt: str | None = None,
     separate_vocals: bool = False,

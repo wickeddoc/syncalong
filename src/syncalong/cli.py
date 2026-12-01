@@ -11,7 +11,12 @@ from pathlib import Path
 from syncalong.align import align_lines
 from syncalong.lyrics import lyrics_prompt, parse_lyrics
 from syncalong.pipeline import AlignmentResult, build_result
-from syncalong.transcribe import Transcriber, Transcription, detailed_transcription
+from syncalong.transcribe import (
+    DEFAULT_MODEL,
+    Transcriber,
+    Transcription,
+    detailed_transcription,
+)
 
 LOW_COVERAGE_THRESHOLD = 0.70
 """Word coverage below which the CLI warns that the result is unreliable."""
@@ -46,13 +51,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "-m",
         "--model",
-        default="base",
+        default=DEFAULT_MODEL,
         metavar="MODEL",
         help=(
             "Whisper model name: tiny, base, small, medium, large, turbo, "
-            "or a variant like small.en (English-only, often more accurate "
-            "for English) or large-v3. Larger = more accurate but slower. "
-            "(default: base)"
+            "or a variant like small.en (English-only) or large-v3. "
+            "medium times lines best; small is the faster choice on CPU. "
+            f"(default: {DEFAULT_MODEL})"
         ),
     )
     parser.add_argument(
@@ -237,7 +242,7 @@ def main(argv: list[str] | None = None) -> None:
 
     # --- Transcribe (remote server or local Whisper) -----------------------
     if server:
-        if args.model != "base":
+        if args.model != DEFAULT_MODEL:
             print(
                 "note: -m/--model is ignored in remote mode; the server "
                 "chooses the model.",
@@ -327,7 +332,10 @@ def serve_main(argv: list[str] | None = None) -> None:
         description="Serve Whisper transcription over HTTP for syncalong clients.",
     )
     parser.add_argument(
-        "-m", "--model", default="base", help="Whisper model name (default: base)."
+        "-m",
+        "--model",
+        default=DEFAULT_MODEL,
+        help=f"Whisper model name (default: {DEFAULT_MODEL}).",
     )
     parser.add_argument(
         "--host", default="127.0.0.1", help="Bind address (default: 127.0.0.1)."

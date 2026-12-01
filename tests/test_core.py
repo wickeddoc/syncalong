@@ -1064,6 +1064,68 @@ class TestServeMain:
         assert recorded["run"] == (fake_app, "0.0.0.0", 9000)
 
 
+class TestDefaultModel:
+    def test_every_default_is_medium(self):
+        import inspect
+
+        import syncalong.transcribe as tr
+        from syncalong import cli, server
+
+        assert tr.DEFAULT_MODEL == "medium"
+        for func in (
+            tr.Transcriber.__init__,
+            tr.transcribe_audio,
+            align,
+            server.create_app,
+        ):
+            assert inspect.signature(func).parameters["model_name"].default == "medium"
+        assert cli.build_parser().parse_args(["l.txt", "a.mp3"]).model == "medium"
+        assert "(default: medium)" in cli.build_parser().format_help()
+
+    def test_serve_defaults_to_medium(self, monkeypatch):
+        import uvicorn
+
+        import syncalong.server as server
+        import syncalong.transcribe as tr
+        from syncalong import cli
+
+        seen = {}
+
+        class FakeTranscriber:
+            def __init__(self, model_name, *, device=None):
+                seen["model"] = model_name
+
+        monkeypatch.setattr(tr, "Transcriber", FakeTranscriber)
+        monkeypatch.setattr(server, "create_app", lambda *a, **k: object())
+        monkeypatch.setattr(uvicorn, "run", lambda *a, **k: None)
+        cli.serve_main([])
+        assert seen["model"] == "medium"
+
+    def test_remote_mode_note_only_for_a_non_default_model(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        import syncalong.remote as remote
+        from syncalong import cli
+
+        lyr = tmp_path / "l.txt"
+        lyr.write_text("hello\n", encoding="utf-8")
+        aud = tmp_path / "a.mp3"
+        aud.write_bytes(b"\x00")
+
+        class FakeRemote:
+            def __init__(self, base_url, *, token=None, timeout=300.0):
+                pass
+
+            def transcribe(self, *a, **k):
+                return [WordTimestamp("hello", "hello", 1.0, 1.5)]
+
+        monkeypatch.setattr(remote, "RemoteTranscriber", FakeRemote)
+        cli.main([str(lyr), str(aud), "--server", "http://x"])
+        assert "is ignored in remote mode" not in capsys.readouterr().err
+        cli.main([str(lyr), str(aud), "--server", "http://x", "-m", "base"])
+        assert "is ignored in remote mode" in capsys.readouterr().err
+
+
 # ---------------------------------------------------------------------------
 # LRC formatting
 # ---------------------------------------------------------------------------

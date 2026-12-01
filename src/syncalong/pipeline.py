@@ -9,7 +9,7 @@ from typing import Any, Union
 from syncalong.align import TimedLine, align_lines
 from syncalong.formatter import format_lrc
 from syncalong.lyrics import LyricLine, lyrics_prompt, parse_lyrics, parse_lyrics_text
-from syncalong.transcribe import Transcriber, detailed_transcription
+from syncalong.transcribe import DEFAULT_MODEL, Transcriber, detailed_transcription
 
 LyricsInput = Union[str, Path, list[LyricLine]]
 AudioInput = Union[str, Path]
@@ -113,7 +113,7 @@ def align(
     audio: AudioInput,
     *,
     transcriber: Transcriber | None = None,
-    model_name: str = "base",
+    model_name: str = DEFAULT_MODEL,
     language: str | None = None,
     use_lyrics_prompt: bool = True,
     threshold: float = 55.0,
