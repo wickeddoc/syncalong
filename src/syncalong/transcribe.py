@@ -119,6 +119,101 @@ def _extract_words(result: dict[str, Any]) -> list[WordTimestamp]:
     return words
 
 
+MAX_LANGUAGE_WINDOWS = 8
+"""Most 30-second windows sampled when detecting a song's language."""
+
+
+def _window_starts(content_frames: int, window_frames: int) -> list[int]:
+    """Return the start frames of the consecutive windows covering some audio.
+
+    Args:
+        content_frames: Length of the audio in mel frames.
+        window_frames: Length of one window in mel frames.
+
+    Returns:
+        Start offsets ``0, window, 2·window, …``. A final window shorter than
+        a third of a full one is dropped unless it is the only window.
+    """
+    starts: list[int] = []
+    for start in range(0, max(1, content_frames), window_frames):
+        if start > 0 and content_frames - start < window_frames // 3:
+            break
+        starts.append(start)
+    return starts
+
+
+def _spaced_indices(count: int, limit: int) -> list[int]:
+    """Pick at most ``limit`` evenly spaced indices out of ``count``.
+
+    Args:
+        count: Number of items available.
+        limit: Maximum number of indices to return (at least 2).
+
+    Returns:
+        All indices when ``count <= limit``; otherwise ``limit`` indices
+        spread evenly, always including the first and the last.
+    """
+    if count <= limit:
+        return list(range(count))
+    return [round(i * (count - 1) / (limit - 1)) for i in range(limit)]
+
+
+def _vote(window_probs: list[dict[str, float]]) -> tuple[str, float]:
+    """Combine per-window language probabilities into one decision.
+
+    Probabilities are averaged per language rather than counting each
+    window's top language: a confident window then outweighs several
+    uncertain ones, which measurably beats majority voting on music.
+
+    Args:
+        window_probs: One ``{language: probability}`` mapping per window.
+
+    Returns:
+        The language with the highest average probability, and that average.
+    """
+    totals: dict[str, float] = {}
+    for probs in window_probs:
+        for language, probability in probs.items():
+            totals[language] = totals.get(language, 0.0) + probability
+    winner = max(totals, key=lambda language: totals[language])
+    return winner, totals[winner] / len(window_probs)
+
+
+def _language_window_probs(model: Any, audio_path: Path) -> list[dict[str, float]]:
+    """Run Whisper's language detection over windows spread across a song.
+
+    Whisper itself only looks at the first 30 seconds, which in music is often
+    an instrumental intro. This samples up to :data:`MAX_LANGUAGE_WINDOWS`
+    windows from the whole file instead.
+
+    Args:
+        model: A loaded multilingual Whisper model.
+        audio_path: Audio file to analyse.
+
+    Returns:
+        One ``{language: probability}`` mapping per sampled window.
+    """
+    import whisper  # type: ignore[import-not-found]
+    from whisper.audio import (  # type: ignore[import-not-found]
+        N_FRAMES,
+        N_SAMPLES,
+        log_mel_spectrogram,
+        pad_or_trim,
+    )
+
+    audio = whisper.load_audio(str(audio_path))
+    mel = log_mel_spectrogram(audio, model.dims.n_mels, padding=N_SAMPLES)
+    starts = _window_starts(mel.shape[-1] - N_FRAMES, N_FRAMES)
+    window_probs: list[dict[str, float]] = []
+    for index in _spaced_indices(len(starts), MAX_LANGUAGE_WINDOWS):
+        start = starts[index]
+        # Typed Any: whisper declares pad_or_trim as returning array-or-tensor.
+        segment: Any = pad_or_trim(mel[:, start : start + N_FRAMES], N_FRAMES)
+        _, probs = model.detect_language(segment.to(model.device))
+        window_probs.append(probs)
+    return window_probs
+
+
 class Transcriber:
     """Reusable Whisper transcriber that loads its model once.
 
@@ -207,6 +302,13 @@ class Transcriber:
         Same arguments as :meth:`transcribe`, which returns just the words of
         this result.
 
+        When ``language`` is ``None`` the language is detected from the whole
+        song: Whisper's language probabilities are averaged over up to
+        :data:`MAX_LANGUAGE_WINDOWS` 30-second windows spread across the file
+        (Whisper on its own only looks at the first 30 seconds, which in
+        music is often an intro). With ``separate_vocals`` the detection runs
+        on the isolated vocals.
+
         Args:
             audio_path: Audio file (any format ffmpeg can decode).
             language: BCP-47 language code, or ``None`` to auto-detect.
@@ -214,7 +316,8 @@ class Transcriber:
             separate_vocals: When ``True``, isolate vocals with Demucs first.
 
         Returns:
-            The word timestamps together with the decoding language.
+            The word timestamps together with the decoding language and,
+            when it was detected by the vote, its average probability.
 
         Raises:
             ModuleNotFoundError: If ``separate_vocals`` is ``True`` but the
@@ -225,6 +328,9 @@ class Transcriber:
             separated = self._separate_vocals(Path(audio_path))
             audio_path = separated
         try:
+            probability: float | None = None
+            if not language:
+                language, probability = self._detect_language(Path(audio_path))
             opts = _build_transcribe_options(
                 language=language, initial_prompt=initial_prompt
             )
@@ -232,6 +338,7 @@ class Transcriber:
             return Transcription(
                 words=_extract_words(result),
                 language=language or result.get("language"),
+                language_probability=probability,
             )
         finally:
             if separated is not None:
@@ -240,6 +347,25 @@ class Transcriber:
                 from syncalong.vocal_separator import cleanup_separation
 
                 cleanup_separation(separated)
+
+    def _detect_language(self, audio_path: Path) -> tuple[str | None, float | None]:
+        """Decide which language to decode a file with.
+
+        Args:
+            audio_path: The audio that will be transcribed.
+
+        Returns:
+            ``(language, probability)``. An English-only model gives
+            ``("en", None)``. A multilingual Whisper model gives the winner of
+            a vote over the whole song and its average probability. Any other
+            model object gives ``(None, None)``, leaving detection to the
+            model itself.
+        """
+        if getattr(self._model, "is_multilingual", None) is False:
+            return "en", None
+        if not callable(getattr(self._model, "detect_language", None)):
+            return None, None
+        return _vote(_language_window_probs(self._model, audio_path))
 
     @staticmethod
     def _separate_vocals(audio_path: Path) -> Path:
