@@ -896,6 +896,124 @@ class TestCliRemote:
         assert "syncalong[whisper]" in capsys.readouterr().err
 
 
+class TestCliSummary:
+    WARNING = (
+        "WARNING: only 41% of the lyric words were found in the audio; "
+        "the timestamps are probably unreliable."
+    )
+    HINT = "Try a larger model (-m), an explicit language (-l), or --separate-vocals."
+    DONE = "Done — 30 of 33 sung lines measured, 3 estimated."
+
+    def _result(self, measured=30, estimated=3, sung=33, coverage=0.9):
+        return AlignmentResult(
+            timed_lines=[],
+            lrc="",
+            matched=measured + estimated,
+            total=sung,
+            measured=measured,
+            estimated=estimated,
+            sung=sung,
+            word_coverage=coverage,
+        )
+
+    def _lines(self, result, transcription, language_given=False):
+        from syncalong.cli import _summary_lines
+
+        return _summary_lines(result, transcription, language_given=language_given)
+
+    def test_detected_language_and_counts(self):
+        lines = self._lines(self._result(), Transcription([], "en", 0.97))
+        assert lines == ["Language: en (detected, p=0.97)", self.DONE]
+
+    def test_language_line_variants(self):
+        res = self._result()
+        given = self._lines(res, Transcription([], "en"), language_given=True)
+        assert given[0] == "Language: en (given)"
+        assert self._lines(res, Transcription([], "en"))[0] == "Language: en"
+        assert self._lines(res, Transcription([])) == [self.DONE]
+
+    def test_low_coverage_warns(self):
+        lines = self._lines(self._result(coverage=0.41), Transcription([]))
+        assert lines[1:] == [self.WARNING, self.HINT]
+
+    def test_threshold_is_exclusive(self):
+        assert self._lines(self._result(coverage=0.70), Transcription([])) == [
+            self.DONE
+        ]
+
+    def test_nothing_matched(self):
+        lines = self._lines(self._result(0, 0, 33, 0.0), Transcription([]))
+        assert lines[0] == (
+            "Done — 0 of 33 sung lines measured, 0 estimated, "
+            "33 without a timestamp."
+        )
+        assert lines[1].startswith("WARNING: only 0%")
+
+    def test_no_sung_lines_does_not_warn(self):
+        assert self._lines(self._result(0, 0, 0, 0.0), Transcription([])) == [
+            "Done — 0 of 0 sung lines measured, 0 estimated."
+        ]
+
+    def _run(self, tmp_path, monkeypatch, capsys, words):
+        from syncalong import cli
+
+        lyr = tmp_path / "l.txt"
+        lyr.write_text("hello world\ngoodbye moon\n", encoding="utf-8")
+        aud = tmp_path / "a.mp3"
+        aud.write_bytes(b"\x00")
+
+        class FakeTranscriber:
+            def __init__(self, model_name):
+                pass
+
+            def transcribe_detailed(
+                self,
+                audio_path,
+                *,
+                language=None,
+                initial_prompt=None,
+                separate_vocals=False,
+            ):
+                return Transcription(words, "en", 0.97)
+
+        monkeypatch.setattr(cli, "_whisper_available", lambda: True)
+        monkeypatch.setattr(cli, "Transcriber", FakeTranscriber)
+        cli.main([str(lyr), str(aud)])
+        return capsys.readouterr()
+
+    def test_local_run_prints_summary_and_clean_lrc(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        words = [
+            WordTimestamp("hello", "hello", 1.0, 1.5),
+            WordTimestamp("world", "world", 2.0, 2.5),
+            WordTimestamp("goodbye", "goodbye", 4.0, 4.5),
+            WordTimestamp("moon", "moon", 5.0, 5.5),
+        ]
+        captured = self._run(tmp_path, monkeypatch, capsys, words)
+        assert captured.out == "[00:01.00] hello world\n[00:04.00] goodbye moon\n"
+        assert "Language: en (detected, p=0.97)" in captured.err
+        assert "Done — 2 of 2 sung lines measured, 0 estimated." in captured.err
+        assert "WARNING" not in captured.err
+
+    def test_low_coverage_run_still_writes_lrc_and_exits_zero(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        words = [WordTimestamp("hello", "hello", 1.0, 1.5)]
+        captured = self._run(tmp_path, monkeypatch, capsys, words)
+        assert captured.out.startswith("[00:01.00] hello world\n")
+        assert "WARNING: only 25% of the lyric words" in captured.err
+
+    def test_unmatched_song_writes_untimed_lrc_and_warns(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        words = [WordTimestamp("zzzz", "zzzz", 1.0, 1.5)]
+        captured = self._run(tmp_path, monkeypatch, capsys, words)
+        assert captured.out == "hello world\ngoodbye moon\n"
+        assert "2 without a timestamp." in captured.err
+        assert "WARNING: only 0%" in captured.err
+
+
 class TestServeMain:
     def test_builds_app_and_runs_uvicorn(self, monkeypatch):
         import uvicorn
