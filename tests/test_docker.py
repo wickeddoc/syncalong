@@ -261,6 +261,23 @@ class TestDockerfile:
         users = re.findall(r"^USER (\S+)$", self.TEXT, re.MULTILINE)
         assert users and users[-1] not in ("root", "0", "0:0")
 
+    def _env(self) -> dict[str, str]:
+        """Every variable the Dockerfile's ENV instructions set."""
+        pairs: dict[str, str] = {}
+        joined = self.TEXT.replace("\\\n", " ")
+        for line in re.findall(r"^ENV (.+)$", joined, re.MULTILINE):
+            pairs.update(part.split("=", 1) for part in line.split())
+        return pairs
+
+    def test_the_user_has_a_name_although_it_has_no_passwd_entry(self):
+        # uid 99 is not in the image's /etc/passwd, and neither is a uid given
+        # with --user. PyTorch calls getpass.getuser() when Demucs saves its
+        # stems; without one of these variables that raises "No username set
+        # in the environment" and vocal separation fails with HTTP 500.
+        env = self._env()
+        assert env.get("LOGNAME"), "getpass.getuser() reads LOGNAME first"
+        assert env.get("USER") == env["LOGNAME"]
+
     def test_starts_through_the_entrypoint(self):
         assert re.search(r"^ENTRYPOINT \[.*entrypoint", self.TEXT, re.MULTILINE)
 

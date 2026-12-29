@@ -156,7 +156,10 @@ System dependency: `ffmpeg` must be installed wherever Whisper actually runs
   checks that `/cache` (model weights) is writable and,
   when `SYNCALONG_DEVICE=cuda`, that PyTorch can actually see a GPU — failing
   with instructions instead of a traceback. The container runs as 99:100
-  (Unraid's nobody:users). `docker/smoke-test.sh` is an end-to-end check
+  (Unraid's nobody:users). That uid has no `/etc/passwd` entry in the image, so
+  the Dockerfile sets `LOGNAME`/`USER`: PyTorch calls `getpass.getuser()` when
+  Demucs saves its stems and fails without a name (the first CI build's smoke
+  test caught exactly this). `docker/smoke-test.sh` is an end-to-end check
   (health, token, transcription, vocal separation) against an image or, with
   `SMOKE_URL`, a running server.
 - **Image publishing** (`.github/workflows/docker.yml`): called by the release

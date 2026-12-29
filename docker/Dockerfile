@@ -44,9 +44,15 @@ COPY --chmod=755 entrypoint.sh /usr/local/bin/syncalong-entrypoint
 #
 # uid 99 / gid 100 is nobody:users on Unraid, the owner of its appdata share;
 # use --user to run as someone else.
+#
+# Neither that uid nor one given with --user has an entry in /etc/passwd, so
+# the user's name comes from the environment instead: PyTorch asks for it
+# (getpass.getuser()) when Demucs saves its stems, and fails without one.
 ENV HOME=/cache \
     XDG_CACHE_HOME=/cache \
     NUMBA_CACHE_DIR=/tmp/numba-cache \
+    LOGNAME=syncalong \
+    USER=syncalong \
     PYTHONUNBUFFERED=1
 
 # What nvidia/cuda base images set: with --runtime=nvidia and neither variable,
