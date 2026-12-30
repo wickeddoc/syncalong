@@ -114,8 +114,14 @@ check_container() {
     # it must be the image's unprivileged user by now.
     ids="$(docker exec "$container" grep -E '^(Uid|Gid|Groups):' /proc/1/status |
         tr -s '[:space:]' ' ' | sed 's/ $//')"
-    [ "$ids" = "Uid: 99 99 99 99 Gid: 100 100 100 100 Groups:" ] ||
-        fail "the server does not run as uid 99 / gid 100 without extra groups: $ids"
+    # No group besides its own: Docker lists gid 100 among the supplementary
+    # groups for the image's own user, and after the handover from root the
+    # list is empty.
+    user="Uid: 99 99 99 99 Gid: 100 100 100 100"
+    case "$ids" in
+    "$user Groups:" | "$user Groups: 100") ;;
+    *) fail "the server does not run as uid 99 / gid 100 without extra groups: $ids" ;;
+    esac
     echo "  server process: uid 99, gid 100"
 
     # Its home is the cache volume, so that is where the model must be.

@@ -570,6 +570,11 @@ class TestWorkflow:
         smoke_test = (DOCKER / "smoke-test.sh").read_text(encoding="utf-8")
         assert "--user 0:0" in smoke_test
         assert "/proc/1/status" in smoke_test and "Uid: 99 99 99 99" in smoke_test
+        # Docker lists the primary group among the supplementary ones for the
+        # image's own user (the first build that ran this check failed on
+        # exactly that); after the handover from root there are none. Both
+        # are "no extra groups".
+        assert '"$user Groups:" | "$user Groups: 100"' in smoke_test
         # … and Tailscale's state directory must be root's alone.
         assert TAILSCALE_STATE in smoke_test and "0:0 700" in smoke_test
 
