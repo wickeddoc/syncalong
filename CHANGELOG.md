@@ -23,7 +23,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   **Use Tailscale** switch works with it: the template starts the container as
   root, which Unraid's Tailscale set-up requires, and the image then hands the
   server over to `nobody:users` (uid 99 / gid 100) before it starts — it never
-  runs as root, however the container was started.
+  runs as root, however the container was started. Tailscale's login is kept
+  in a folder of its own that only root can read, apart from the model cache,
+  so the server cannot touch what Tailscale's service (which stays root)
+  loads; the container refuses to start with that folder anywhere the server
+  could reach it.
 
 ## [2.1.0] — 2026-12-01
 

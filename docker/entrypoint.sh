@@ -30,8 +30,66 @@ set -eu
 # check below, the server, and a command run in its place all get that user.
 # If the handover fails the container stops — it never carries on as root.
 if [ "$(id -u)" = 0 ]; then
+    # Tailscale's service keeps running as root, so its state must be out of
+    # the server's reach — and Unraid creates a mapped host folder for 99:100,
+    # the very user the server runs as, who could otherwise swap the state a
+    # root service loads on the next start. Make it root-only before anything
+    # runs as that user. Nothing is changed through a symbolic link.
+    state="${TAILSCALE_STATE_DIR:-}"
+    case "$state" in
+    "" | /*) ;;
+    *)
+        echo "ERROR: the Tailscale state directory '$state' is not an absolute path; not starting." >&2
+        exit 1
+        ;;
+    esac
+    if [ -n "$state" ] && [ -L "$state" ]; then
+        echo "ERROR: the Tailscale state directory $state is a symbolic link; not starting." >&2
+        exit 1
+    fi
+    if [ -n "$state" ] && [ -d "$state" ]; then
+        # Root-only is worth nothing inside a folder someone else may change:
+        # they could move the directory away and put their own in its place.
+        # So every folder above it, up to /, must be root's and writable by
+        # root alone (which a symbolic link is not).
+        above="$state"
+        while [ "$above" != / ]; do
+            above="$(dirname "$above")"
+            case "$(stat -c '%u:%A' "$above")" in
+            0:d????-??-?) ;;
+            *)
+                cat >&2 <<EOF
+ERROR: the Tailscale state directory $state is inside $above, which
+is not root's alone — the server's user could swap what Tailscale, which runs
+as root, loads. The model cache is such a place.
+  - Use the image's own location, /var/lib/syncalong-tailscale: clear
+    "Tailscale State Directory" in the container's Tailscale settings, and map
+    a host folder to that path to keep the login across updates.
+EOF
+                exit 1
+                ;;
+            esac
+        done
+        if ! { chown 0:0 "$state" && chmod 700 "$state"; }; then
+            cat >&2 <<EOF
+ERROR: cannot make the Tailscale state directory $state accessible to root
+only, so the server could change what Tailscale, which runs as root, loads.
+  - Keep that folder on a file system that stores owners and permissions.
+EOF
+            exit 1
+        fi
+    fi
     exec setpriv --reuid=99 --regid=100 --clear-groups -- "$0" "$@"
 fi
+
+# Model weights, and whatever else libraries keep per user, go to the cache
+# volume. This is set here and not in the image's environment on purpose: a
+# container started as root runs Unraid's Tailscale hook before this script,
+# and root must not take its home (~/.wgetrc and the like) from a folder the
+# server's user can write.
+: "${XDG_CACHE_HOME:=/cache}"
+HOME="$XDG_CACHE_HOME"
+export XDG_CACHE_HOME HOME
 
 if [ "$#" -gt 0 ] && [ "${1#-}" = "$1" ]; then
     exec "$@"
@@ -65,7 +123,7 @@ fi
 
 # Model weights are downloaded on first use; without a writable cache every
 # start would fail half-way through a large download.
-cache_dir="${XDG_CACHE_HOME:-/cache}"
+cache_dir="$XDG_CACHE_HOME"
 if ! [ -w "$cache_dir" ]; then
     cat >&2 <<EOF
 ERROR: the model cache directory $cache_dir is not writable by this container

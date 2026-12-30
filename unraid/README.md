@@ -27,17 +27,38 @@ The image is built for that: started as root, its entrypoint switches to
 uid 99 / gid 100 before it runs anything and stops the container if it
 cannot, so the server is never root. The hook also needs a persistent
 directory for Tailscale's login; the image names one
-(`TAILSCALE_STATE_DIR=/cache/.tailscale_state`), because the hook only guesses
-`/config` and `/data`.
+(`TAILSCALE_STATE_DIR=/var/lib/syncalong-tailscale`), because the hook only
+guesses `/config` and `/data`.
 
 Removing `--user 0:0` is safe — the container then never has root at all — but
 the Tailscale switch stops working.
 
-What this does not change: with the switch on, Tailscale's service runs as
-root inside the container, and its state directory sits in a folder the
-server's user can write. That is how Unraid's integration works for every
-container (its default is `/config/.tailscale_state`), not something this
-image adds.
+### Keeping root's side away from the server's user
+
+With the switch on, Tailscale's service keeps running as root inside the
+container, next to a server that runs as uid 99. Whatever root reads must
+therefore be out of uid 99's reach, or a compromised server could make itself
+root on the next start. Three things see to that; keep them when changing the
+image or the template:
+
+- **The state directory is not in the model cache.** uid 99 owns `/cache` and
+  could replace anything in it. That also rules out a host folder *inside*
+  `appdata/syncalong-server`; the template uses the sibling
+  `appdata/syncalong-server-tailscale`.
+- **The entrypoint makes the state directory root-only** (`chown 0:0`,
+  `chmod 700`) while it is still root. It has to: Unraid creates a mapped host
+  folder for 99:100. It refuses to do that through a symbolic link.
+- **The entrypoint refuses a state directory in the wrong place.** Unraid's
+  *Tailscale State Directory* setting overrides the image's location; if every
+  folder above the directory is not root's and writable by root alone, the
+  container stops with instructions instead of starting.
+- **`HOME` and `XDG_CACHE_HOME` are set by the entrypoint after the handover,
+  not by `ENV` in the Dockerfile.** The hook runs as root with the image's
+  environment, and tools it uses read files from `$HOME` (`wget` reads
+  `~/.wgetrc`).
+
+What remains is Unraid's own design: with the switch on, a root service runs
+in the same container as the server.
 
 ## Publishing to Community Applications
 

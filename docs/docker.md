@@ -74,6 +74,7 @@ environment, e.g. `docker run … ghcr.io/wickeddoc/syncalong-server --model sma
 | Path in the container | Purpose |
 | --- | --- |
 | `/cache` | Downloaded model weights. Mount a volume or a host folder here, or every new container downloads them again. |
+| `/var/lib/syncalong-tailscale` | Only with [Unraid's Tailscale integration](#tailscale): Tailscale's login. Readable by root only. |
 
 The server runs as uid 99 / gid 100 — `nobody:users`, the owner of Unraid's
 appdata share. If you mount a host folder on `/cache`, it must be writable by
@@ -155,13 +156,25 @@ Two things make that work, and the template and image take care of both:
   because Unraid sets Tailscale up as root. The server does not stay root: it
   switches to `nobody:users` before it starts. Only Tailscale's own service
   keeps running as root inside the container.
-- **Tailscale's login is kept in `/cache/.tailscale_state`**, next to the
-  models on the appdata share, so the machine stays signed in across updates.
-  Deleting the model cache folder signs it out.
+- **Tailscale's login is kept in a folder of its own**, so the machine stays
+  signed in across updates: `/var/lib/syncalong-tailscale` in the container,
+  `/mnt/user/appdata/syncalong-server-tailscale` on the server (*Tailscale
+  state*, advanced view). It is deliberately not inside the model cache, and
+  the container makes it readable by root only: Tailscale's service runs as
+  root, and the server must not be able to change what it loads. Deleting that
+  folder signs the machine out.
 
-A container installed before this was added needs both by hand: add
-`--user 0:0` to *Extra Parameters* (advanced view), and update the container
-to the current image.
+A container installed before this was added needs three things by hand, in
+advanced view:
+
+1. Add `--user 0:0` to *Extra Parameters*.
+2. *Add another Path, Port, Variable, Label or Device* → a **Path** with
+   container path `/var/lib/syncalong-tailscale` and host path
+   `/mnt/user/appdata/syncalong-server-tailscale`.
+3. Apply, updating the container to the current image.
+
+Without the path the switch still works, but the machine has to be signed in
+again whenever the container is updated.
 
 ## Checking a deployment
 
@@ -202,6 +215,16 @@ Unraid's Tailscale set-up runs as root, and the container was not started as
 root, so it carried on without Tailscale. Add `--user 0:0` to *Extra
 Parameters* (advanced view) and apply; see [Tailscale](#tailscale). The
 server itself still runs as `nobody:users`.
+
+### "the Tailscale state directory … is inside …, which is not root's alone"
+
+Tailscale's service runs as root inside the container, so the folder with its
+login must be somewhere the server's user cannot reach — which rules out the
+model cache and anything else that user owns. The container stops rather than
+run that way. Clear *Tailscale State Directory* in the container's Tailscale
+settings (advanced view) so that the image's own location,
+`/var/lib/syncalong-tailscale`, is used, and map a host folder to that path as
+described under [Tailscale](#tailscale).
 
 ### "Unhealthy" or unreachable right after the first start
 

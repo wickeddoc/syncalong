@@ -167,8 +167,18 @@ System dependency: `ffmpeg` must be installed wherever Whisper actually runs
   entrypoint with a hook that must be root to install and start Tailscale and
   then runs ours. The hook also needs a persistent state directory and only
   guesses `/config` and `/data`, hence `ENV TAILSCALE_STATE_DIR` in the
-  Dockerfile. The smoke test starts the image both ways and checks process 1's
-  uid. `docker/smoke-test.sh` is an end-to-end check
+  Dockerfile. **Whatever root reads must stay out of uid 99's reach** (Tailscale
+  keeps running as root next to the server): the state directory is
+  `/var/lib/syncalong-tailscale`, never inside `/cache`, and the entrypoint
+  makes it root-only (`chown 0:0`, `chmod 700`, refusing a symlink) before the
+  handover, because Unraid creates mapped host folders for 99:100 — and stops
+  the container when any folder above it is not root's and root-writable only
+  (Unraid's *Tailscale State Directory* setting can point it elsewhere); and `HOME` /
+  `XDG_CACHE_HOME` are exported by the entrypoint *after* the handover instead
+  of `ENV` in the Dockerfile, because the hook runs as root with the image's
+  environment (`wget` reads `~/.wgetrc`). The smoke test starts the image both
+  ways and checks process 1's uid, the model's place in `/cache` and the state
+  directory's owner and mode. `docker/smoke-test.sh` is an end-to-end check
   (health, token, transcription, vocal separation) against an image or, with
   `SMOKE_URL`, a running server.
 - **Image publishing** (`.github/workflows/docker.yml`): called by the release
@@ -181,7 +191,9 @@ System dependency: `ffmpeg` must be installed wherever Whisper actually runs
 - **Unraid** (`unraid/syncalong-server.xml` + icon, and `ca_profile.xml` at the
   repo root, which Community Applications requires there). The template's
   *Extra Parameters* are `--runtime=nvidia --user 0:0`: the second is what
-  makes the Tailscale switch work (see the image's root start above). `tests/test_docker.py`
+  makes the Tailscale switch work (see the image's root start above), and its
+  *Tailscale state* path maps a host folder of its own — a sibling of the model
+  cache's folder, never inside it. `tests/test_docker.py`
   checks the template against the image and the store's formal rules;
   `unraid/README.md` has the submission steps. Neither the image nor the GPU
   path can be exercised in CI or without a Docker daemon — the smoke test on a

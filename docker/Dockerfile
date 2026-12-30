@@ -40,7 +40,10 @@ COPY --chmod=755 entrypoint.sh /usr/local/bin/syncalong-entrypoint
 
 # Model weights (Whisper: 1.5 GB for `medium`; Demucs: 80 MB) are downloaded on
 # first use into /cache — mount a volume there or they are fetched again for
-# every new container. HOME points there too, for libraries that ignore XDG.
+# every new container. The entrypoint points HOME and XDG_CACHE_HOME there; it
+# is not done with ENV here, because a container started as root runs Unraid's
+# Tailscale hook first, and root must not take its home from a folder the
+# server's user can write.
 #
 # uid 99 / gid 100 is nobody:users on Unraid, the owner of its appdata share;
 # use --user to run as someone else.
@@ -48,25 +51,27 @@ COPY --chmod=755 entrypoint.sh /usr/local/bin/syncalong-entrypoint
 # Neither that uid nor one given with --user has an entry in /etc/passwd, so
 # the user's name comes from the environment instead: PyTorch asks for it
 # (getpass.getuser()) when Demucs saves its stems, and fails without one.
-ENV HOME=/cache \
-    XDG_CACHE_HOME=/cache \
-    NUMBA_CACHE_DIR=/tmp/numba-cache \
+ENV NUMBA_CACHE_DIR=/tmp/numba-cache \
     LOGNAME=syncalong \
     USER=syncalong \
     PYTHONUNBUFFERED=1
 
-# For Unraid's "Use Tailscale" switch, whose hook runs before the entrypoint:
-# it keeps Tailscale's login in a persistent directory and only guesses /config
-# and /data, which this image does not have. Nothing else reads this variable.
-# The hook needs the container to start as root (--user 0:0); the entrypoint
-# then hands the server over to 99:100.
-ENV TAILSCALE_STATE_DIR=/cache/.tailscale_state
+# For Unraid's "Use Tailscale" switch, whose hook runs before the entrypoint
+# and needs the container to start as root (--user 0:0; the entrypoint then
+# hands over to 99:100). The hook keeps Tailscale's login in a persistent
+# directory and only guesses /config and /data, which this image does not
+# have. Tailscale's service stays root, so the directory is root's alone and
+# deliberately not in the cache volume; map a host folder here to keep the
+# login across updates. Nothing else reads this variable.
+ENV TAILSCALE_STATE_DIR=/var/lib/syncalong-tailscale
 
 # What nvidia/cuda base images set: with --runtime=nvidia and neither variable,
 # the NVIDIA runtime behaves like the plain one and exposes no GPU.
 ENV NVIDIA_VISIBLE_DEVICES=all \
     NVIDIA_DRIVER_CAPABILITIES=compute,utility
-RUN mkdir -p /cache && chown 99:100 /cache
+RUN mkdir -p /cache /var/lib/syncalong-tailscale \
+    && chown 99:100 /cache \
+    && chmod 700 /var/lib/syncalong-tailscale
 USER 99:100
 VOLUME ["/cache"]
 

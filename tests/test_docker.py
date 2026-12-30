@@ -21,11 +21,31 @@ ROOT = Path(__file__).parent.parent
 DOCKER = ROOT / "docker"
 ENTRYPOINT = DOCKER / "entrypoint.sh"
 IMAGE = "ghcr.io/wickeddoc/syncalong-server"
+# Where Tailscale (Unraid's integration) keeps its state inside the container.
+TAILSCALE_STATE = "/var/lib/syncalong-tailscale"
 
-# Stands in for syncalong-serve: records the arguments it was started with.
+# Stands in for syncalong-serve: records the arguments it was started with,
+# and where its home and cache are.
 STUB_SERVER = """#!/bin/sh
 for arg in "$@"; do printf '%s\\n' "$arg" >> "$STUB_LOG"; done
+printf 'HOME=%s\\nXDG_CACHE_HOME=%s\\n' "$HOME" "$XDG_CACHE_HOME" > "$STUB_LOG.env"
 printf 'started\\n' >> "$STUB_LOG.ran"
+"""
+
+# Stand in for chown and chmod, which the entrypoint only uses as root: they
+# record the call (in order, together with setpriv) instead of doing it.
+STUB_CHOWN = """#!/bin/sh
+printf 'chown %s\\n' "$*" >> "$STUB_LOG.root"
+[ "${STUB_CHOWN:-ok}" = ok ] || { echo "chown: Operation not permitted" >&2; exit 1; }
+"""
+STUB_CHMOD = """#!/bin/sh
+printf 'chmod %s\\n' "$*" >> "$STUB_LOG.root"
+"""
+
+# Stands in for stat, which the entrypoint only uses as root, to look at the
+# folders above Tailscale's state directory: owner and permissions of each.
+STUB_STAT = """#!/bin/sh
+echo "${STUB_STAT:-0:drwxr-xr-x}"
 """
 
 # Stands in for python, which the entrypoint only uses for the GPU check.
@@ -49,6 +69,7 @@ esac
 # the user it was asked to become (which only the stub id can tell).
 STUB_SETPRIV = """#!/bin/sh
 printf '%s\\n' "$*" >> "$STUB_LOG.setpriv"
+printf 'setpriv\\n' >> "$STUB_LOG.root"
 [ "${STUB_SETPRIV:-ok}" = ok ] || { echo "setpriv: setresuid failed" >&2; exit 1; }
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -73,6 +94,14 @@ class _Run:
         self.gpu_checked = Path(f"{log}.gpu").exists()
         setpriv = Path(f"{log}.setpriv")
         self.setpriv = setpriv.read_text().splitlines() if setpriv.exists() else []
+        # What ran as root, in order: chown …, chmod …, setpriv.
+        root = Path(f"{log}.root")
+        self.root = root.read_text().splitlines() if root.exists() else []
+        env = Path(f"{log}.env")
+        self.env = dict(
+            line.split("=", 1)
+            for line in (env.read_text().splitlines() if env.exists() else [])
+        )
 
 
 @pytest.fixture
@@ -85,6 +114,9 @@ def entrypoint(tmp_path):
         ("python", STUB_PYTHON),
         ("id", STUB_ID),
         ("setpriv", STUB_SETPRIV),
+        ("chown", STUB_CHOWN),
+        ("chmod", STUB_CHMOD),
+        ("stat", STUB_STAT),
     ):
         path = bin_dir / name
         path.write_text(body)
@@ -101,8 +133,8 @@ def entrypoint(tmp_path):
             "SYNCALONG_TOKEN": "token-for-tests",
             **env,
         }
-        if environment["SYNCALONG_TOKEN"] is None:
-            del environment["SYNCALONG_TOKEN"]
+        # A value of None removes the variable.
+        environment = {k: v for k, v in environment.items() if v is not None}
         completed = subprocess.run(
             ["/bin/sh", str(ENTRYPOINT), *args],
             env=environment,
@@ -165,6 +197,19 @@ class TestEntrypoint:
         run = entrypoint("echo", "hello from the container")
         assert run.stdout.strip() == "hello from the container"
         assert not run.server_started
+
+    def test_home_and_caches_are_the_cache_volume(self, entrypoint, tmp_path):
+        # Set by the entrypoint, not the image: see TestDockerfile.
+        # Docker itself sets HOME to / for a uid without a passwd entry.
+        run = entrypoint(HOME="/")
+        cache = str(tmp_path / "cache")
+        assert run.env == {"HOME": cache, "XDG_CACHE_HOME": cache}
+
+    def test_the_cache_volume_is_cache_unless_told_otherwise(self, entrypoint):
+        # /cache does not exist where the tests run, which is how we can tell.
+        run = entrypoint(XDG_CACHE_HOME=None)
+        assert run.returncode != 0 and not run.server_started
+        assert "/cache is not writable" in run.stderr
 
     def test_token_is_left_to_the_server_and_never_printed(self, entrypoint):
         run = entrypoint(SYNCALONG_TOKEN="s3cret-value")
@@ -265,9 +310,86 @@ class TestEntrypointStartedAsRoot:
         assert run.returncode != 0
         assert not run.server_started
 
-    def test_nothing_changes_when_not_started_as_root(self, entrypoint):
-        run = entrypoint()
-        assert run.server_started and not run.setpriv
+    def test_nothing_changes_when_not_started_as_root(self, entrypoint, tmp_path):
+        state = tmp_path / "tailscale"
+        state.mkdir()
+        run = entrypoint(TAILSCALE_STATE_DIR=str(state))
+        assert run.server_started and not run.setpriv and not run.root
+
+    def test_the_server_gets_its_own_home_not_roots(self, entrypoint, tmp_path):
+        # Docker starts a root container with HOME=/root.
+        run = entrypoint(STUB_UID="0", HOME="/root")
+        assert run.env["HOME"] == str(tmp_path / "cache")
+
+    def test_tailscales_state_is_put_out_of_the_servers_reach_first(
+        self, entrypoint, tmp_path
+    ):
+        # Unraid creates a mapped host folder for 99:100 — the server's user,
+        # who could then swap the state of a service that runs as root.
+        state = tmp_path / "tailscale"
+        state.mkdir()
+        run = entrypoint(STUB_UID="0", TAILSCALE_STATE_DIR=str(state))
+        assert run.root == [f"chown 0:0 {state}", f"chmod 700 {state}", "setpriv"]
+        assert run.server_started
+
+    @pytest.mark.parametrize("state", [None, "", "/nonexistent/tailscale"])
+    def test_without_a_state_directory_there_is_nothing_to_protect(
+        self, entrypoint, state
+    ):
+        run = entrypoint(STUB_UID="0", TAILSCALE_STATE_DIR=state)
+        assert run.root == ["setpriv"] and run.server_started
+
+    def test_it_stops_when_the_state_cannot_be_protected(self, entrypoint, tmp_path):
+        state = tmp_path / "tailscale"
+        state.mkdir()
+        run = entrypoint(
+            STUB_UID="0", TAILSCALE_STATE_DIR=str(state), STUB_CHOWN="fail"
+        )
+        assert run.returncode != 0 and not run.server_started
+        assert "setpriv" not in run.root
+        assert str(state) in run.stderr
+
+    @pytest.mark.parametrize(
+        "folder_above",
+        [
+            "99:drwxr-xr-x",  # the server's own, like the model cache
+            "0:drwxrwxr-x",  # writable by a group
+            "0:drwxrwxrwx",  # … or by everyone
+            "0:drwxrwxrwt",  # … even with the sticky bit
+            "0:lrwxrwxrwx",  # a link, which may lead anywhere
+        ],
+    )
+    def test_a_state_directory_the_server_could_swap_stops_the_container(
+        self, entrypoint, tmp_path, folder_above
+    ):
+        # Someone set Unraid's "Tailscale State Directory" to a place inside
+        # the model cache, say: making the directory itself root-only does
+        # not help when the folder it is in belongs to the server's user.
+        state = tmp_path / "tailscale"
+        state.mkdir()
+        run = entrypoint(
+            STUB_UID="0", TAILSCALE_STATE_DIR=str(state), STUB_STAT=folder_above
+        )
+        assert run.returncode != 0 and not run.server_started
+        assert not run.root
+        assert str(state) in run.stderr and "/var/lib/syncalong-tailscale" in run.stderr
+
+    def test_a_relative_state_directory_stops_the_container(self, entrypoint):
+        run = entrypoint(STUB_UID="0", TAILSCALE_STATE_DIR="tailscale")
+        assert run.returncode != 0 and not run.server_started
+        assert not run.root
+
+    def test_a_symbolic_link_in_its_place_stops_the_container(
+        self, entrypoint, tmp_path
+    ):
+        # Nothing is changed through a link someone else may have planted.
+        (tmp_path / "elsewhere").mkdir()
+        state = tmp_path / "tailscale"
+        state.symlink_to(tmp_path / "elsewhere")
+        run = entrypoint(STUB_UID="0", TAILSCALE_STATE_DIR=str(state))
+        assert run.returncode != 0 and not run.server_started
+        assert not run.root
+        assert "symbolic link" in run.stderr
 
     def test_another_command_is_not_run_as_root_either(self, entrypoint):
         # `docker run --user 0:0 IMAGE sh`: nothing the entrypoint starts is
@@ -366,7 +488,20 @@ class TestDockerfile:
         # The hook needs a persistent directory and only guesses /config and
         # /data, which this image does not have; finding none, it never starts
         # the server. TAILSCALE_STATE_DIR is the first place it looks.
-        assert self._env().get("TAILSCALE_STATE_DIR") == "/cache/.tailscale_state"
+        assert self._env().get("TAILSCALE_STATE_DIR") == TAILSCALE_STATE
+
+    def test_tailscales_state_is_out_of_the_servers_reach(self):
+        # Not in the cache volume, nor anywhere else uid 99 can write: the
+        # service that loads it runs as root.
+        assert not TAILSCALE_STATE.startswith("/cache")
+        assert re.search(rf"chmod 700 {re.escape(TAILSCALE_STATE)}\b", self.TEXT)
+
+    def test_root_is_not_given_a_home_the_server_can_write(self):
+        # Unraid's Tailscale hook runs as root with the image's environment
+        # (and reads ~/.wgetrc, for one). HOME and the cache location are set
+        # by the entrypoint instead, after the handover to uid 99.
+        env = self._env()
+        assert "HOME" not in env and "XDG_CACHE_HOME" not in env
 
     def test_starts_through_the_entrypoint(self):
         assert re.search(r"^ENTRYPOINT \[.*entrypoint", self.TEXT, re.MULTILINE)
@@ -435,6 +570,8 @@ class TestWorkflow:
         smoke_test = (DOCKER / "smoke-test.sh").read_text(encoding="utf-8")
         assert "--user 0:0" in smoke_test
         assert "/proc/1/status" in smoke_test and "Uid: 99 99 99 99" in smoke_test
+        # … and Tailscale's state directory must be root's alone.
+        assert TAILSCALE_STATE in smoke_test and "0:0 700" in smoke_test
 
     def test_pull_requests_never_publish(self):
         publish = self.TEXT[self.TEXT.index("- name: Publish") :]
@@ -550,6 +687,16 @@ class TestUnraidTemplate:
         assert cache.get("Type") == "Path" and cache.get("Mode") == "rw"
         assert cache.get("Default") == "/mnt/user/appdata/syncalong-server"
 
+    def test_tailscale_state_has_a_folder_of_its_own(self):
+        state = self.CONFIGS[TAILSCALE_STATE]
+        assert state.get("Type") == "Path" and state.get("Mode") == "rw"
+        host = state.get("Default")
+        assert host == state.text == "/mnt/user/appdata/syncalong-server-tailscale"
+        # Not inside the model cache's folder: the server's user owns that
+        # one and could replace anything in it.
+        cache = self.CONFIGS["/cache"].get("Default")
+        assert not f"{host}/".startswith(f"{cache}/")
+
     def test_token_is_required_and_masked(self):
         token = self.CONFIGS["SYNCALONG_TOKEN"]
         assert token.get("Required") == "true" and token.get("Mask") == "true"
@@ -643,6 +790,11 @@ class TestImageDocumentation:
         # and the message Unraid prints when the first is missing.
         for needed in ("Use Tailscale", "--user 0:0", "No root privileges"):
             assert needed in self.DOCS, needed
-        dockerfile = (DOCKER / "Dockerfile").read_text(encoding="utf-8")
-        state_dir = re.search(r"TAILSCALE_STATE_DIR=(\S+)", dockerfile)
-        assert state_dir and state_dir.group(1) in self.DOCS
+        # … and where Tailscale's state lives, in the container and on Unraid.
+        assert TAILSCALE_STATE in self.DOCS
+        assert "/mnt/user/appdata/syncalong-server-tailscale" in self.DOCS
+
+    def test_explains_the_entrypoints_refusal_of_a_reachable_state_directory(self):
+        entrypoint = ENTRYPOINT.read_text(encoding="utf-8")
+        assert "is not root's alone" in entrypoint
+        assert "is not root's alone" in self.DOCS

@@ -11,7 +11,8 @@
 # The image is started twice: the way it runs by default, and as root
 # (--user 0:0), which is how the Unraid template starts it so that Unraid's
 # Tailscale integration can work. Either way the server must end up running
-# as uid 99 / gid 100.
+# as uid 99 / gid 100, with its model cache in /cache and Tailscale's state
+# directory out of its reach.
 #
 # It needs no GPU, so CI runs it before publishing an image. To run the same
 # checks against a server that is already running — a GPU deployment, say —
@@ -108,7 +109,7 @@ check_server() {
     check_transcript
 }
 
-check_server_user() {
+check_container() {
     # The server is the container's process 1; whoever started the container,
     # it must be the image's unprivileged user by now.
     ids="$(docker exec "$container" grep -E '^(Uid|Gid|Groups):' /proc/1/status |
@@ -116,6 +117,18 @@ check_server_user() {
     [ "$ids" = "Uid: 99 99 99 99 Gid: 100 100 100 100 Groups:" ] ||
         fail "the server does not run as uid 99 / gid 100 without extra groups: $ids"
     echo "  server process: uid 99, gid 100"
+
+    # Its home is the cache volume, so that is where the model must be.
+    docker exec "$container" test -s /cache/whisper/tiny.pt ||
+        fail "the model was not downloaded into /cache"
+    echo "  model cache: /cache"
+
+    # Tailscale's state (Unraid's integration, a service running as root)
+    # must be out of that user's reach.
+    state="$(docker exec "$container" stat -c '%u:%g %a' /var/lib/syncalong-tailscale)"
+    [ "$state" = "0:0 700" ] ||
+        fail "/var/lib/syncalong-tailscale is not root's alone (owner and mode: $state)"
+    echo "  Tailscale state directory: root only"
 }
 
 if [ -n "$url" ]; then
@@ -142,7 +155,7 @@ for start in default root; do
         -e SYNCALONG_DEVICE=cpu \
         "$1" >/dev/null
     check_server "http://127.0.0.1:$port"
-    check_server_user
+    check_container
     docker rm -f "$container" >/dev/null
     container=""
 done
