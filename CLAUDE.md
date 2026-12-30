@@ -155,17 +155,23 @@ System dependency: `ffmpeg` must be installed wherever Whisper actually runs
   (`test_an_empty_token_argument_cannot_remove_the_environments_token`). It also
   checks that `/cache` (model weights) is writable and,
   when `SYNCALONG_DEVICE=cuda`, that PyTorch can actually see a GPU — failing
-  with instructions instead of a traceback. The container runs as 99:100
+  with instructions instead of a traceback. The server runs as 99:100
   (Unraid's nobody:users). That uid has no `/etc/passwd` entry in the image, so
   the Dockerfile sets `LOGNAME`/`USER`: PyTorch calls `getpass.getuser()` when
   Demucs saves its stems and fails without a name (the first CI build's smoke
-  test caught exactly this). **Started as root (`--user 0:0`) the entrypoint
-  re-executes itself through `setpriv` as 99:100** as its very first step —
-  before the checks, the server, or a command run in the server's place — and
-  the container stops if that fails; nothing it starts is ever root. Root
-  start exists for Unraid's "Use Tailscale" switch: Unraid replaces the
-  entrypoint with a hook that must be root to install and start Tailscale and
-  then runs ours. The hook also needs a persistent state directory and only
+  test caught exactly this). **The container starts as root — the Dockerfile
+  deliberately has no `USER` — and the entrypoint re-executes itself through
+  `setpriv` as 99:100** as its very first step — before the checks, the
+  server, or a command run in the server's place — and the container stops if
+  that fails; nothing it starts is ever root. `docker/healthcheck.sh` (the
+  image's `HEALTHCHECK`, which Docker runs as root) drops to 99:100 the same
+  way and runs `python -I`. `--user 99:100` gives a container that never has
+  root. Root start exists for Unraid's "Use Tailscale" switch: Unraid replaces
+  the entrypoint with a hook that must be root to install and start Tailscale
+  and then runs ours. It is the image's default, not a `--user 0:0` in the
+  template, because Unraid keeps its own copy of an installed container's
+  settings and a container without the parameter kept failing with "No root
+  privileges!". The hook also needs a persistent state directory and only
   guesses `/config` and `/data`, hence `ENV TAILSCALE_STATE_DIR` in the
   Dockerfile. **Whatever root reads must stay out of uid 99's reach** (Tailscale
   keeps running as root next to the server): the state directory is
@@ -177,8 +183,9 @@ System dependency: `ffmpeg` must be installed wherever Whisper actually runs
   `XDG_CACHE_HOME` are exported by the entrypoint *after* the handover instead
   of `ENV` in the Dockerfile, because the hook runs as root with the image's
   environment (`wget` reads `~/.wgetrc`). The smoke test starts the image both
-  ways and checks process 1's uid, the model's place in `/cache` and the state
-  directory's owner and mode. `docker/smoke-test.sh` is an end-to-end check
+  ways (default, and `--user 99:100`) and checks process 1's uid, the model's
+  place in `/cache`, the state directory's owner and mode, and that the health
+  check passes. `docker/smoke-test.sh` is an end-to-end check
   (health, token, transcription, vocal separation) against an image or, with
   `SMOKE_URL`, a running server.
 - **Image publishing** (`.github/workflows/docker.yml`): called by the release
@@ -190,8 +197,8 @@ System dependency: `ffmpeg` must be installed wherever Whisper actually runs
   through `env:` — keep it so.
 - **Unraid** (`unraid/syncalong-server.xml` + icon, and `ca_profile.xml` at the
   repo root, which Community Applications requires there). The template's
-  *Extra Parameters* are `--runtime=nvidia --user 0:0`: the second is what
-  makes the Tailscale switch work (see the image's root start above), and its
+  *Extra Parameters* are `--runtime=nvidia` only — no `--user`, which could
+  only break the Tailscale switch (see the image's root start above) — and its
   *Tailscale state* path maps a host folder of its own — a sibling of the model
   cache's folder, never inside it. `tests/test_docker.py`
   checks the template against the image and the store's formal rules;
@@ -221,7 +228,7 @@ Test classes:
 - `TestCliSummary` — the stderr summary lines, the low-coverage warning, and that stdout stays a clean LRC
 - `TestDefaultModel` — every declared model default is `DEFAULT_MODEL`
 - `test_language_vote.py` — window selection, probability averaging, and the vote's wiring in `Transcriber` (no torch)
-- `test_docker.py` — the container files without a Docker daemon: the entrypoint run with stub executables (env → flags, GPU and cache pre-flight), and consistency between Dockerfile, pinned constraints, publishing workflow, Unraid template, store profile and docs
+- `test_docker.py` — the container files without a Docker daemon: the entrypoint run with stub executables (env → flags, GPU and cache pre-flight, the handover from root), the health check run against a local stand-in server, and consistency between Dockerfile, pinned constraints, publishing workflow, Unraid template, store profile and docs
 - `test_release_notes.py` — the changelog-section extractor (`scripts/release_notes.py`): unwrapping, missing/empty sections, and that every version in the real `CHANGELOG.md` yields notes
 - `test_accuracy_benchmark.py` — the benchmark's metrics, line pairing, download/cache behaviour and CLI on synthetic data (loads `benchmarks/accuracy.py` by path)
 - `TestAlignFacade` — `align()` / `AlignmentResult` end-to-end: all three `lyrics` input forms, prompt toggle, bad-type `TypeError`, and the demucs-missing `ModuleNotFoundError`

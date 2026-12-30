@@ -8,10 +8,14 @@ publishing workflow and the Unraid template agree with each other.
 
 from __future__ import annotations
 
+import http.server
 import os
 import re
+import socket
 import stat
 import subprocess
+import sys
+import threading
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -20,6 +24,7 @@ import pytest
 ROOT = Path(__file__).parent.parent
 DOCKER = ROOT / "docker"
 ENTRYPOINT = DOCKER / "entrypoint.sh"
+HEALTHCHECK = DOCKER / "healthcheck.sh"
 IMAGE = "ghcr.io/wickeddoc/syncalong-server"
 # Where Tailscale (Unraid's integration) keeps its state inside the container.
 TAILSCALE_STATE = "/var/lib/syncalong-tailscale"
@@ -280,7 +285,7 @@ class TestEntrypointRequiresAToken:
 
 
 class TestEntrypointStartedAsRoot:
-    """`--user 0:0`: what Unraid's Tailscale integration needs, and its template sets.
+    """How the image starts, and what Unraid's Tailscale integration needs.
 
     The integration's hook installs and starts Tailscale as root, then runs the
     image's entrypoint — still as root. The server itself must never be root.
@@ -392,18 +397,147 @@ class TestEntrypointStartedAsRoot:
         assert "symbolic link" in run.stderr
 
     def test_another_command_is_not_run_as_root_either(self, entrypoint):
-        # `docker run --user 0:0 IMAGE sh`: nothing the entrypoint starts is
-        # root. (`docker exec -u 0` and `--entrypoint` remain for a root shell.)
+        # `docker run IMAGE sh`: nothing the entrypoint starts is root.
+        # (`docker exec` and `--entrypoint` remain for a root shell.)
         run = entrypoint("echo", "hello", STUB_UID="0")
         assert run.stdout.strip() == "hello"
         assert len(run.setpriv) == 1 and run.setpriv[0].startswith(f"{self.USER} -- ")
         assert not run.server_started
 
-    def test_it_is_the_user_the_image_runs_as_by_default(self):
+    def test_it_is_the_user_who_owns_the_model_cache(self):
         dockerfile = (DOCKER / "Dockerfile").read_text(encoding="utf-8")
-        uid, gid = re.findall(r"^USER (\d+):(\d+)$", dockerfile, re.MULTILINE)[-1]
+        owner = re.search(r"chown (\d+):(\d+) /cache\b", dockerfile)
+        assert owner, "the Dockerfile gives /cache to the server's user"
+        uid, gid = owner.groups()
         assert f"--reuid={uid} --regid={gid} --clear-groups" == self.USER
         assert self.USER in ENTRYPOINT.read_text()
+
+
+# ---------------------------------------------------------------------------
+# Health check
+# ---------------------------------------------------------------------------
+
+
+class _HealthServer:
+    """A stand-in for the server: answers 200 on /health, 404 elsewhere."""
+
+    def __init__(self):
+        self.paths: list[str] = []
+        paths = self.paths
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                paths.append(self.path)
+                self.send_response(200 if self.path == "/health" else 404)
+                self.end_headers()
+
+            def log_message(self, format, *args):
+                pass
+
+        self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = str(self._server.server_address[1])
+        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self._server.shutdown()
+        self._server.server_close()
+
+
+@pytest.fixture
+def health_server():
+    server = _HealthServer()
+    yield server
+    server.close()
+
+
+@pytest.fixture
+def healthcheck(tmp_path):
+    """Run docker/healthcheck.sh with a real python and stub id / setpriv."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name, body in (
+        ("id", STUB_ID),
+        ("setpriv", STUB_SETPRIV),
+        ("python", f'#!/bin/sh\nexec "{sys.executable}" "$@"\n'),
+    ):
+        path = bin_dir / name
+        path.write_text(body)
+        path.chmod(path.stat().st_mode | stat.S_IEXEC)
+    log = tmp_path / "healthcheck.log"
+
+    def run(cwd: Path | None = None, **env: str) -> _Run:
+        completed = subprocess.run(
+            ["/bin/sh", str(HEALTHCHECK)],
+            env={"PATH": f"{bin_dir}:/usr/bin:/bin", "STUB_LOG": str(log), **env},
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        return _Run(completed, log)
+
+    return run
+
+
+class TestHealthcheck:
+    """Docker runs the health check as the container's user: root, by default.
+
+    Like everything else the image starts, it must not stay root — it talks to
+    the server, which is the part of the container that faces the network.
+    """
+
+    USER = TestEntrypointStartedAsRoot.USER
+
+    def test_passes_when_the_server_answers_on_health(self, healthcheck, health_server):
+        run = healthcheck(SYNCALONG_PORT=health_server.port)
+        assert run.returncode == 0, run.stderr
+        assert health_server.paths == ["/health"]
+
+    def test_fails_when_nothing_answers(self, healthcheck):
+        with socket.socket() as unused:
+            unused.bind(("127.0.0.1", 0))
+            port = str(unused.getsockname()[1])
+        assert healthcheck(SYNCALONG_PORT=port).returncode != 0
+
+    def test_asks_on_the_images_port_unless_told_otherwise(self):
+        dockerfile = (DOCKER / "Dockerfile").read_text(encoding="utf-8")
+        exposed = re.search(r"^EXPOSE (\d+)$", dockerfile, re.MULTILINE)
+        assert exposed
+        assert f"SYNCALONG_PORT', '{exposed.group(1)}'" in HEALTHCHECK.read_text()
+
+    def test_started_as_root_it_asks_as_the_servers_user(
+        self, healthcheck, health_server
+    ):
+        run = healthcheck(SYNCALONG_PORT=health_server.port, STUB_UID="0")
+        assert run.returncode == 0, run.stderr
+        assert len(run.setpriv) == 1 and run.setpriv[0].startswith(f"{self.USER} -- ")
+        assert health_server.paths == ["/health"]
+
+    def test_a_failed_handover_fails_the_check_and_asks_nothing(
+        self, healthcheck, health_server
+    ):
+        run = healthcheck(
+            SYNCALONG_PORT=health_server.port, STUB_UID="0", STUB_SETPRIV="fail"
+        )
+        assert run.returncode != 0
+        assert health_server.paths == []
+
+    def test_nothing_is_handed_over_when_not_root(self, healthcheck, health_server):
+        # --user 99:100, or any other user: there is nothing to give up.
+        run = healthcheck(SYNCALONG_PORT=health_server.port)
+        assert run.returncode == 0 and not run.setpriv
+
+    def test_python_takes_no_code_from_the_working_directory(
+        self, healthcheck, health_server, tmp_path
+    ):
+        # `python -c` puts the working directory first on its module path; a
+        # urllib.py planted there would otherwise run in the health check.
+        planted = tmp_path / "workdir"
+        planted.mkdir()
+        (planted / "urllib.py").write_text("raise SystemExit('planted code ran')\n")
+        run = healthcheck(cwd=planted, SYNCALONG_PORT=health_server.port)
+        assert run.returncode == 0, run.stderr
+        assert health_server.paths == ["/health"]
 
 
 class TestEntrypointGpuCheck:
@@ -461,11 +595,26 @@ class TestDockerfile:
         assert re.search(r"apt-get install.*\bffmpeg\b", self.TEXT, re.DOTALL)
         assert re.search(r"^EXPOSE 8000$", self.TEXT, re.MULTILINE)
         assert re.search(r"^VOLUME \[?\"?/cache", self.TEXT, re.MULTILINE)
-        assert "HEALTHCHECK" in self.TEXT and "/health" in self.TEXT
+        assert "HEALTHCHECK" in self.TEXT and "/health" in HEALTHCHECK.read_text()
 
-    def test_does_not_run_as_root(self):
-        users = re.findall(r"^USER (\S+)$", self.TEXT, re.MULTILINE)
-        assert users and users[-1] not in ("root", "0", "0:0")
+    def test_starts_as_root_and_leaves_the_handover_to_the_entrypoint(self):
+        # Unraid's "Use Tailscale" hook takes the entrypoint's place and must
+        # be root. It is with no USER here — and with no --user parameter to
+        # remember: a container set up without one printed "No root
+        # privileges!" and started without Tailscale. The entrypoint hands the
+        # server over to 99:100 (TestEntrypointStartedAsRoot).
+        assert not re.search(r"^USER\b", self.TEXT, re.MULTILINE)
+
+    def test_the_health_check_is_the_script_that_gives_up_root(self):
+        # Docker runs a health check as the container's user, which is root.
+        assert re.search(
+            r"^COPY --chmod=755 healthcheck\.sh /usr/local/bin/syncalong-healthcheck$",
+            self.TEXT,
+            re.MULTILINE,
+        )
+        assert re.search(
+            r'^\s+CMD \["syncalong-healthcheck"\]$', self.TEXT, re.MULTILINE
+        )
 
     def _env(self) -> dict[str, str]:
         """Every variable the Dockerfile's ENV instructions set."""
@@ -565,18 +714,21 @@ class TestWorkflow:
     def test_smoke_test_runs_before_anything_is_published(self):
         assert self.TEXT.index("docker/smoke-test.sh") < self.TEXT.index("docker push")
 
-    def test_smoke_test_also_starts_the_image_as_root(self):
-        # The way the Unraid template starts it; the server must not stay root.
+    def test_smoke_test_starts_the_image_as_root_and_as_the_servers_user(self):
+        # As root is the image's default, and the server must not stay root;
+        # --user 99:100 is for whoever wants no root in the container at all.
         smoke_test = (DOCKER / "smoke-test.sh").read_text(encoding="utf-8")
-        assert "--user 0:0" in smoke_test
+        assert "--user 99:100" in smoke_test and "--user 0:0" not in smoke_test
         assert "/proc/1/status" in smoke_test and "Uid: 99 99 99 99" in smoke_test
-        # Docker lists the primary group among the supplementary ones for the
-        # image's own user (the first build that ran this check failed on
-        # exactly that); after the handover from root there are none. Both
+        # Docker lists the primary group among the supplementary ones for a
+        # user given with --user (the first build that ran this check failed
+        # on exactly that); after the handover from root there are none. Both
         # are "no extra groups".
         assert '"$user Groups:" | "$user Groups: 100"' in smoke_test
         # … and Tailscale's state directory must be root's alone.
         assert TAILSCALE_STATE in smoke_test and "0:0 700" in smoke_test
+        # … and the image's own health check must pass, either way.
+        assert 'docker exec "$container" syncalong-healthcheck' in smoke_test
 
     def test_pull_requests_never_publish(self):
         publish = self.TEXT[self.TEXT.index("- name: Publish") :]
@@ -665,12 +817,12 @@ class TestUnraidTemplate:
         tokens = self._text("Category").split()
         assert tokens and set(tokens) <= CATEGORIES
 
-    def test_starts_as_root_so_that_the_tailscale_switch_works(self):
+    def test_needs_no_user_parameter_for_the_tailscale_switch(self):
         # Unraid's "Use Tailscale" hook must be root when the container
-        # starts; the entrypoint then hands the server over to 99:100
-        # (TestEntrypointStartedAsRoot). Without --user 0:0 the hook reports
-        # "No root privileges!" and the container starts without Tailscale.
-        assert self._text("ExtraParams") == "--runtime=nvidia --user 0:0"
+        # starts. The image starts as root by itself (TestDockerfile) and the
+        # entrypoint hands the server over to 99:100; a --user here could
+        # only break the switch ("No root privileges!").
+        assert self._text("ExtraParams") == "--runtime=nvidia"
         assert self._text("Privileged") == "false"
 
     def test_gpu_is_requested_the_way_the_nvidia_plugin_documents(self):
@@ -791,10 +943,12 @@ class TestImageDocumentation:
         assert "/boot/config/plugins/dockerMan/templates-user/" in self.DOCS
 
     def test_explains_tailscale_on_unraid(self):
-        # Including the two things an installation from before needs by hand,
-        # and the message Unraid prints when the first is missing.
-        for needed in ("Use Tailscale", "--user 0:0", "No root privileges"):
+        # Including the message Unraid prints when the container is not
+        # started as root, and how to have no root in the container at all.
+        for needed in ("Use Tailscale", "No root privileges", "--user 99:100"):
             assert needed in self.DOCS, needed
+        # Nothing tells anyone to start the container as root by hand any more.
+        assert "--user 0:0" not in self.DOCS
         # … and where Tailscale's state lives, in the container and on Unraid.
         assert TAILSCALE_STATE in self.DOCS
         assert "/mnt/user/appdata/syncalong-server-tailscale" in self.DOCS

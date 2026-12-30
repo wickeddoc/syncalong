@@ -19,14 +19,15 @@
 # over the environment; a first argument that is not an option is run as a
 # command instead (`docker run IMAGE sh`).
 #
-# Started as root (--user 0:0), it switches to uid 99 / gid 100 before it does
-# anything else.
+# The container starts as root; this script switches to uid 99 / gid 100
+# before it does anything else. Started as another user (--user), it stays
+# that user.
 set -eu
 
-# The image runs as 99:100, but a container can be started as root. Unraid's
-# Tailscale integration needs that: its hook installs and starts Tailscale as
-# root and then runs this script, still as root. Nothing here has any use for
-# root, so hand over to the image's user and start again from the top: every
+# The image starts as root because Unraid's Tailscale integration needs that:
+# its hook takes this script's place, installs and starts Tailscale as root
+# and then runs this script, still as root. Nothing here has any use for
+# root, so hand over to the server's user and start again from the top: every
 # check below, the server, and a command run in its place all get that user.
 # If the handover fails the container stops — it never carries on as root.
 if [ "$(id -u)" = 0 ]; then
@@ -83,10 +84,10 @@ EOF
 fi
 
 # Model weights, and whatever else libraries keep per user, go to the cache
-# volume. This is set here and not in the image's environment on purpose: a
-# container started as root runs Unraid's Tailscale hook before this script,
-# and root must not take its home (~/.wgetrc and the like) from a folder the
-# server's user can write.
+# volume. This is set here and not in the image's environment on purpose:
+# Unraid's Tailscale hook runs before this script, as root, and root must not
+# take its home (~/.wgetrc and the like) from a folder the server's user can
+# write.
 : "${XDG_CACHE_HOME:=/cache}"
 HOME="$XDG_CACHE_HOME"
 export XDG_CACHE_HOME HOME

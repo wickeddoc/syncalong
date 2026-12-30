@@ -81,10 +81,12 @@ appdata share. If you mount a host folder on `/cache`, it must be writable by
 that user (or start the container with `--user <uid>:<gid>` of the folder's
 owner); the container checks this at start-up and tells you if it is not.
 
-A container started as root (`--user 0:0`) switches to uid 99 / gid 100
-before it runs anything, and stops if it cannot. The Unraid template starts
-it that way, because [Unraid's Tailscale integration](#tailscale) has to set
-itself up as root.
+The container itself starts as root and switches to that user before it runs
+anything — the server, the health check, a command you run in the server's
+place — and stops if it cannot. It starts as root because
+[Unraid's Tailscale integration](#tailscale) has to set itself up as root.
+If you do not use that and want a container that never has root at all, start
+it with `--user 99:100`.
 
 ## Unraid
 
@@ -117,11 +119,9 @@ Then open **Docker → Add Container**, choose **syncalong-server** under
 | **API port** | The port clients connect to; `8000` unless it is taken. |
 | **Model cache** | Leave it on the appdata share. Unraid creates the folder with the owner the container expects. |
 
-The template adds `--runtime=nvidia --user 0:0` under *Extra Parameters*;
-leave both there. The first gives the container the GPU. The second starts it
-as root, which [Tailscale](#tailscale) needs; the server itself still runs as
-`nobody:users`. Under *advanced view* you can also switch vocal separation off
-or run on the CPU.
+The template adds `--runtime=nvidia` under *Extra Parameters*, which gives the
+container the GPU; leave it there. Under *advanced view* you can also switch
+vocal separation off or run on the CPU.
 
 **First start.** The container downloads the Whisper model (1.5 GB for
 `medium`) before it starts serving. Its log shows the progress, a line naming
@@ -152,10 +152,11 @@ Clients reach it under the container's Tailscale name or address,
 
 Two things make that work, and the template and image take care of both:
 
-- **The container starts as root** (`--user 0:0` under *Extra Parameters*),
-  because Unraid sets Tailscale up as root. The server does not stay root: it
-  switches to `nobody:users` before it starts. Only Tailscale's own service
-  keeps running as root inside the container.
+- **The container starts as root**, because Unraid sets Tailscale up as root.
+  The image does that by itself; nothing has to be added under *Extra
+  Parameters*. The server does not stay root: it switches to `nobody:users`
+  before it starts. Only Tailscale's own service keeps running as root inside
+  the container.
 - **Tailscale's login is kept in a folder of its own**, so the machine stays
   signed in across updates: `/var/lib/syncalong-tailscale` in the container,
   `/mnt/user/appdata/syncalong-server-tailscale` on the server (*Tailscale
@@ -164,17 +165,14 @@ Two things make that work, and the template and image take care of both:
   root, and the server must not be able to change what it loads. Deleting that
   folder signs the machine out.
 
-A container installed before this was added needs three things by hand, in
-advanced view:
-
-1. Add `--user 0:0` to *Extra Parameters*.
-2. *Add another Path, Port, Variable, Label or Device* → a **Path** with
-   container path `/var/lib/syncalong-tailscale` and host path
-   `/mnt/user/appdata/syncalong-server-tailscale`.
-3. Apply, updating the container to the current image.
-
-Without the path the switch still works, but the machine has to be signed in
-again whenever the container is updated.
+A container installed before this was added needs the current image
+(**Apply** with an update, or *Check for Updates* in the Docker tab) and, to
+stay signed in across updates, the folder for Tailscale's login: in advanced
+view, *Add another Path, Port, Variable, Label or Device* → a **Path** with
+container path `/var/lib/syncalong-tailscale` and host path
+`/mnt/user/appdata/syncalong-server-tailscale`. Without the path the switch
+still works, but the machine has to be signed in again whenever the container
+is updated.
 
 ## Checking a deployment
 
@@ -212,9 +210,11 @@ folder's owner with `--user`.
 ### "ERROR: No root privileges!" (Unraid, with Use Tailscale switched on)
 
 Unraid's Tailscale set-up runs as root, and the container was not started as
-root, so it carried on without Tailscale. Add `--user 0:0` to *Extra
-Parameters* (advanced view) and apply; see [Tailscale](#tailscale). The
-server itself still runs as `nobody:users`.
+root, so it carried on without Tailscale. Either the container still runs an
+image from before the image started as root — update it — or it is started
+with a `--user` parameter: remove that from *Extra Parameters* (advanced
+view) and apply. See [Tailscale](#tailscale). The server itself still runs as
+`nobody:users`.
 
 ### "the Tailscale state directory … is inside …, which is not root's alone"
 

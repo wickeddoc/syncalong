@@ -37,16 +37,17 @@ RUN test -n "${SYNCALONG_VERSION}" \
     && rm /tmp/constraints.txt
 
 COPY --chmod=755 entrypoint.sh /usr/local/bin/syncalong-entrypoint
+COPY --chmod=755 healthcheck.sh /usr/local/bin/syncalong-healthcheck
 
 # Model weights (Whisper: 1.5 GB for `medium`; Demucs: 80 MB) are downloaded on
 # first use into /cache — mount a volume there or they are fetched again for
 # every new container. The entrypoint points HOME and XDG_CACHE_HOME there; it
-# is not done with ENV here, because a container started as root runs Unraid's
-# Tailscale hook first, and root must not take its home from a folder the
-# server's user can write.
+# is not done with ENV here, because Unraid's Tailscale hook runs first, as
+# root, and root must not take its home from a folder the server's user can
+# write.
 #
-# uid 99 / gid 100 is nobody:users on Unraid, the owner of its appdata share;
-# use --user to run as someone else.
+# The server runs as uid 99 / gid 100: nobody:users on Unraid, the owner of its
+# appdata share. Use --user to run as someone else.
 #
 # Neither that uid nor one given with --user has an entry in /etc/passwd, so
 # the user's name comes from the environment instead: PyTorch asks for it
@@ -56,11 +57,10 @@ ENV NUMBA_CACHE_DIR=/tmp/numba-cache \
     USER=syncalong \
     PYTHONUNBUFFERED=1
 
-# For Unraid's "Use Tailscale" switch, whose hook runs before the entrypoint
-# and needs the container to start as root (--user 0:0; the entrypoint then
-# hands over to 99:100). The hook keeps Tailscale's login in a persistent
-# directory and only guesses /config and /data, which this image does not
-# have. Tailscale's service stays root, so the directory is root's alone and
+# For Unraid's "Use Tailscale" switch, whose hook runs before the entrypoint,
+# as root. The hook keeps Tailscale's login in a persistent directory and only
+# guesses /config and /data, which this image does not have. Tailscale's
+# service stays root, so the directory is root's alone and
 # deliberately not in the cache volume; map a host folder here to keep the
 # login across updates. Nothing else reads this variable.
 ENV TAILSCALE_STATE_DIR=/var/lib/syncalong-tailscale
@@ -72,14 +72,22 @@ ENV NVIDIA_VISIBLE_DEVICES=all \
 RUN mkdir -p /cache /var/lib/syncalong-tailscale \
     && chown 99:100 /cache \
     && chmod 700 /var/lib/syncalong-tailscale
-USER 99:100
 VOLUME ["/cache"]
+
+# There is deliberately no USER instruction: the container starts as root and
+# the entrypoint hands over to 99:100 as its first step, before it starts the
+# server or anything else (and stops the container if it cannot). Starting as
+# root is what Unraid's "Use Tailscale" switch needs — its hook takes the
+# entrypoint's place and installs Tailscale as root — without anyone having to
+# remember a --user parameter. `--user 99:100` gives a container that never
+# has root at all.
 
 EXPOSE 8000
 
-# /health is the one endpoint that needs no token. The first start downloads
-# the model before the server listens, hence the long start period.
+# The first start downloads the model before the server listens, hence the
+# long start period. Docker runs the check as root; the script gives that up
+# before it asks the server, like the entrypoint.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10m --retries=3 \
-    CMD python -c "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:' + os.environ.get('SYNCALONG_PORT', '8000') + '/health', timeout=4)"
+    CMD ["syncalong-healthcheck"]
 
 ENTRYPOINT ["syncalong-entrypoint"]

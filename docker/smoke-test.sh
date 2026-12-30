@@ -8,11 +8,11 @@
 # is enforced, a transcription, and a transcription with vocal separation
 # (the path that exercises Demucs, torchcodec and ffmpeg together).
 #
-# The image is started twice: the way it runs by default, and as root
-# (--user 0:0), which is how the Unraid template starts it so that Unraid's
-# Tailscale integration can work. Either way the server must end up running
-# as uid 99 / gid 100, with its model cache in /cache and Tailscale's state
-# directory out of its reach.
+# The image is started twice: the way it starts by default — as root, which
+# Unraid's Tailscale integration needs — and as the server's own user
+# (--user 99:100), for a container that never has root. Either way the server
+# must end up running as uid 99 / gid 100, with its model cache in /cache,
+# Tailscale's state directory out of its reach and a passing health check.
 #
 # It needs no GPU, so CI runs it before publishing an image. To run the same
 # checks against a server that is already running — a GPU deployment, say —
@@ -115,8 +115,8 @@ check_container() {
     ids="$(docker exec "$container" grep -E '^(Uid|Gid|Groups):' /proc/1/status |
         tr -s '[:space:]' ' ' | sed 's/ $//')"
     # No group besides its own: Docker lists gid 100 among the supplementary
-    # groups for the image's own user, and after the handover from root the
-    # list is empty.
+    # groups for a user given with --user, and after the handover from root
+    # the list is empty.
     user="Uid: 99 99 99 99 Gid: 100 100 100 100"
     case "$ids" in
     "$user Groups:" | "$user Groups: 100") ;;
@@ -135,6 +135,11 @@ check_container() {
     [ "$state" = "0:0 700" ] ||
         fail "/var/lib/syncalong-tailscale is not root's alone (owner and mode: $state)"
     echo "  Tailscale state directory: root only"
+
+    # What Docker runs every 30 seconds, as the container's user.
+    docker exec "$container" syncalong-healthcheck ||
+        fail "the image's health check fails although the server answers"
+    echo "  health check: passes"
 }
 
 if [ -n "$url" ]; then
@@ -146,10 +151,10 @@ fi
 [ "$#" -eq 1 ] || fail "usage: $0 IMAGE   (or set SMOKE_URL to test a running server)"
 port="${SMOKE_PORT:-18000}"
 
-for start in default root; do
+for start in default user; do
     case "$start" in
-    default) user_option="" how="as the image's default user" ;;
-    root) user_option="--user 0:0" how="started as root (--user 0:0)" ;;
+    default) user_option="" how="the way it starts by default (as root)" ;;
+    user) user_option="--user 99:100" how="as the server's user (--user 99:100)" ;;
     esac
     container="syncalong-smoke-$$-$start"
     echo "Starting $1 on the CPU with the tiny model, $how …"

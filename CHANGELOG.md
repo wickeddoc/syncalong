@@ -20,10 +20,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   See the [Docker & Unraid guide](https://syncalong.readthedocs.io/en/latest/docker/).
 - **Unraid template** for that image (`unraid/`), with the GPU settings, a
   masked token field and the model cache on the appdata share. Unraid's
-  **Use Tailscale** switch works with it: the template starts the container as
-  root, which Unraid's Tailscale set-up requires, and the image then hands the
-  server over to `nobody:users` (uid 99 / gid 100) before it starts — it never
-  runs as root, however the container was started. Tailscale's login is kept
+  **Use Tailscale** switch works with it, with nothing to add by hand: the
+  container starts as root, which Unraid's Tailscale set-up requires, and the
+  image then hands the server (and its health check) over to `nobody:users`
+  (uid 99 / gid 100) before it starts — the server never runs as root. Start
+  it with `--user 99:100` for a container without root at all. Tailscale's
+  login is kept
   in a folder of its own that only root can read, apart from the model cache,
   so the server cannot touch what Tailscale's service (which stays root)
   loads; the container refuses to start with that folder anywhere the server
