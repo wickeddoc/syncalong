@@ -80,6 +80,11 @@ appdata share. If you mount a host folder on `/cache`, it must be writable by
 that user (or start the container with `--user <uid>:<gid>` of the folder's
 owner); the container checks this at start-up and tells you if it is not.
 
+A container started as root (`--user 0:0`) switches to uid 99 / gid 100
+before it runs anything, and stops if it cannot. The Unraid template starts
+it that way, because [Unraid's Tailscale integration](#tailscale) has to set
+itself up as root.
+
 ## Unraid
 
 The repository ships an Unraid template for the image, with the GPU settings
@@ -111,9 +116,11 @@ Then open **Docker → Add Container**, choose **syncalong-server** under
 | **API port** | The port clients connect to; `8000` unless it is taken. |
 | **Model cache** | Leave it on the appdata share. Unraid creates the folder with the owner the container expects. |
 
-The template adds `--runtime=nvidia` under *Extra Parameters*; leave it there.
-Under *advanced view* you can also switch vocal separation off or run on the
-CPU.
+The template adds `--runtime=nvidia --user 0:0` under *Extra Parameters*;
+leave both there. The first gives the container the GPU. The second starts it
+as root, which [Tailscale](#tailscale) needs; the server itself still runs as
+`nobody:users`. Under *advanced view* you can also switch vocal separation off
+or run on the CPU.
 
 **First start.** The container downloads the Whisper model (1.5 GB for
 `medium`) before it starts serving. Its log shows the progress, a line naming
@@ -131,6 +138,30 @@ syncalong song.txt song.mp3 --server http://tower:8000 > song.lrc
 If the container stops right after starting, its log says why — most often
 the GPU is not visible to it, which the
 [troubleshooting](#troubleshooting) section covers.
+
+### Tailscale
+
+Unraid 7 can put a container on your tailnet by itself: switch on **Use
+Tailscale** in the container's settings and apply. Unraid then installs and
+starts Tailscale inside the container each time it is created, before the
+server starts. On the first start the container's log shows a link to sign the
+new machine in to your tailnet, and the server starts once you have done that.
+Clients reach it under the container's Tailscale name or address,
+`--server http://<tailscale-name>:8000`, and still need the access token.
+
+Two things make that work, and the template and image take care of both:
+
+- **The container starts as root** (`--user 0:0` under *Extra Parameters*),
+  because Unraid sets Tailscale up as root. The server does not stay root: it
+  switches to `nobody:users` before it starts. Only Tailscale's own service
+  keeps running as root inside the container.
+- **Tailscale's login is kept in `/cache/.tailscale_state`**, next to the
+  models on the appdata share, so the machine stays signed in across updates.
+  Deleting the model cache folder signs it out.
+
+A container installed before this was added needs both by hand: add
+`--user 0:0` to *Extra Parameters* (advanced view), and update the container
+to the current image.
 
 ## Checking a deployment
 
@@ -164,6 +195,13 @@ version.
 The folder mounted on `/cache` belongs to another user. Hand it to
 uid 99 / gid 100 (`chown -R 99:100 <folder>`), or run the container as the
 folder's owner with `--user`.
+
+### "ERROR: No root privileges!" (Unraid, with Use Tailscale switched on)
+
+Unraid's Tailscale set-up runs as root, and the container was not started as
+root, so it carried on without Tailscale. Add `--user 0:0` to *Extra
+Parameters* (advanced view) and apply; see [Tailscale](#tailscale). The
+server itself still runs as `nobody:users`.
 
 ### "Unhealthy" or unreachable right after the first start
 

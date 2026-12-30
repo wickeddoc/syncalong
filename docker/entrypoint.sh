@@ -18,7 +18,20 @@
 # Arguments given to the container are passed on to syncalong-serve and win
 # over the environment; a first argument that is not an option is run as a
 # command instead (`docker run IMAGE sh`).
+#
+# Started as root (--user 0:0), it switches to uid 99 / gid 100 before it does
+# anything else.
 set -eu
+
+# The image runs as 99:100, but a container can be started as root. Unraid's
+# Tailscale integration needs that: its hook installs and starts Tailscale as
+# root and then runs this script, still as root. Nothing here has any use for
+# root, so hand over to the image's user and start again from the top: every
+# check below, the server, and a command run in its place all get that user.
+# If the handover fails the container stops — it never carries on as root.
+if [ "$(id -u)" = 0 ]; then
+    exec setpriv --reuid=99 --regid=100 --clear-groups -- "$0" "$@"
+fi
 
 if [ "$#" -gt 0 ] && [ "${1#-}" = "$1" ]; then
     exec "$@"

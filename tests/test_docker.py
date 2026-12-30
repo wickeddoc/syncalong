@@ -35,6 +35,33 @@ printf 'checked\\n' >> "$STUB_LOG.gpu"
 echo "GPU: Stub RTX" >&2
 """
 
+# Stands in for id, so a test can pretend the container was started as root
+# (STUB_UID=0). Without STUB_UID it is the real id.
+STUB_ID = """#!/bin/sh
+[ -n "${STUB_UID:-}" ] || exec /usr/bin/id "$@"
+case "$1" in
+-u) echo "$STUB_UID" ;;
+-g) echo "${STUB_GID:-0}" ;;
+esac
+"""
+
+# Stands in for setpriv: records how it was called, then runs the command as
+# the user it was asked to become (which only the stub id can tell).
+STUB_SETPRIV = """#!/bin/sh
+printf '%s\\n' "$*" >> "$STUB_LOG.setpriv"
+[ "${STUB_SETPRIV:-ok}" = ok ] || { echo "setpriv: setresuid failed" >&2; exit 1; }
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+    --reuid=*) STUB_UID="${1#--reuid=}" ;;
+    --regid=*) STUB_GID="${1#--regid=}" ;;
+    --) shift; break ;;
+    esac
+    shift
+done
+export STUB_UID STUB_GID
+exec "$@"
+"""
+
 
 class _Run:
     def __init__(self, completed, log: Path):
@@ -44,6 +71,8 @@ class _Run:
         self.args = log.read_text().splitlines() if log.exists() else []
         self.server_started = Path(f"{log}.ran").exists()
         self.gpu_checked = Path(f"{log}.gpu").exists()
+        setpriv = Path(f"{log}.setpriv")
+        self.setpriv = setpriv.read_text().splitlines() if setpriv.exists() else []
 
 
 @pytest.fixture
@@ -51,7 +80,12 @@ def entrypoint(tmp_path):
     """Run docker/entrypoint.sh with stub executables on PATH."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for name, body in (("syncalong-serve", STUB_SERVER), ("python", STUB_PYTHON)):
+    for name, body in (
+        ("syncalong-serve", STUB_SERVER),
+        ("python", STUB_PYTHON),
+        ("id", STUB_ID),
+        ("setpriv", STUB_SETPRIV),
+    ):
         path = bin_dir / name
         path.write_text(body)
         path.chmod(path.stat().st_mode | stat.S_IEXEC)
@@ -200,6 +234,56 @@ class TestEntrypointRequiresAToken:
         assert run.stdout.strip() == "ok"
 
 
+class TestEntrypointStartedAsRoot:
+    """`--user 0:0`: what Unraid's Tailscale integration needs, and its template sets.
+
+    The integration's hook installs and starts Tailscale as root, then runs the
+    image's entrypoint — still as root. The server itself must never be root.
+    """
+
+    USER = "--reuid=99 --regid=100 --clear-groups"
+
+    def test_the_server_starts_as_the_unprivileged_user(self, entrypoint):
+        run = entrypoint(STUB_UID="0")
+        assert run.returncode == 0, run.stderr
+        assert len(run.setpriv) == 1 and run.setpriv[0].startswith(f"{self.USER} -- ")
+        assert run.server_started
+        assert run.args == ["--host", "0.0.0.0", "--port", "8000"]
+
+    def test_arguments_and_settings_survive_the_handover(self, entrypoint):
+        run = entrypoint("--model", "tiny", STUB_UID="0", SYNCALONG_DEVICE="cpu")
+        assert run.args[-4:] == ["--device", "cpu", "--model", "tiny"]
+
+    def test_a_failed_handover_stops_the_container(self, entrypoint):
+        # No CAP_SETUID, say (--cap-drop=ALL): never carry on as root instead.
+        run = entrypoint(STUB_UID="0", STUB_SETPRIV="fail")
+        assert run.returncode != 0
+        assert not run.server_started
+
+    def test_the_token_is_still_required(self, entrypoint):
+        run = entrypoint(STUB_UID="0", SYNCALONG_TOKEN=None)
+        assert run.returncode != 0
+        assert not run.server_started
+
+    def test_nothing_changes_when_not_started_as_root(self, entrypoint):
+        run = entrypoint()
+        assert run.server_started and not run.setpriv
+
+    def test_another_command_is_not_run_as_root_either(self, entrypoint):
+        # `docker run --user 0:0 IMAGE sh`: nothing the entrypoint starts is
+        # root. (`docker exec -u 0` and `--entrypoint` remain for a root shell.)
+        run = entrypoint("echo", "hello", STUB_UID="0")
+        assert run.stdout.strip() == "hello"
+        assert len(run.setpriv) == 1 and run.setpriv[0].startswith(f"{self.USER} -- ")
+        assert not run.server_started
+
+    def test_it_is_the_user_the_image_runs_as_by_default(self):
+        dockerfile = (DOCKER / "Dockerfile").read_text(encoding="utf-8")
+        uid, gid = re.findall(r"^USER (\d+):(\d+)$", dockerfile, re.MULTILINE)[-1]
+        assert f"--reuid={uid} --regid={gid} --clear-groups" == self.USER
+        assert self.USER in ENTRYPOINT.read_text()
+
+
 class TestEntrypointGpuCheck:
     def test_cpu_and_default_device_skip_the_check(self, entrypoint):
         assert not entrypoint().gpu_checked
@@ -278,6 +362,12 @@ class TestDockerfile:
         assert env.get("LOGNAME"), "getpass.getuser() reads LOGNAME first"
         assert env.get("USER") == env["LOGNAME"]
 
+    def test_unraids_tailscale_hook_is_told_where_to_keep_its_state(self):
+        # The hook needs a persistent directory and only guesses /config and
+        # /data, which this image does not have; finding none, it never starts
+        # the server. TAILSCALE_STATE_DIR is the first place it looks.
+        assert self._env().get("TAILSCALE_STATE_DIR") == "/cache/.tailscale_state"
+
     def test_starts_through_the_entrypoint(self):
         assert re.search(r"^ENTRYPOINT \[.*entrypoint", self.TEXT, re.MULTILINE)
 
@@ -339,6 +429,12 @@ class TestWorkflow:
 
     def test_smoke_test_runs_before_anything_is_published(self):
         assert self.TEXT.index("docker/smoke-test.sh") < self.TEXT.index("docker push")
+
+    def test_smoke_test_also_starts_the_image_as_root(self):
+        # The way the Unraid template starts it; the server must not stay root.
+        smoke_test = (DOCKER / "smoke-test.sh").read_text(encoding="utf-8")
+        assert "--user 0:0" in smoke_test
+        assert "/proc/1/status" in smoke_test and "Uid: 99 99 99 99" in smoke_test
 
     def test_pull_requests_never_publish(self):
         publish = self.TEXT[self.TEXT.index("- name: Publish") :]
@@ -427,8 +523,16 @@ class TestUnraidTemplate:
         tokens = self._text("Category").split()
         assert tokens and set(tokens) <= CATEGORIES
 
+    def test_starts_as_root_so_that_the_tailscale_switch_works(self):
+        # Unraid's "Use Tailscale" hook must be root when the container
+        # starts; the entrypoint then hands the server over to 99:100
+        # (TestEntrypointStartedAsRoot). Without --user 0:0 the hook reports
+        # "No root privileges!" and the container starts without Tailscale.
+        assert self._text("ExtraParams") == "--runtime=nvidia --user 0:0"
+        assert self._text("Privileged") == "false"
+
     def test_gpu_is_requested_the_way_the_nvidia_plugin_documents(self):
-        assert self._text("ExtraParams") == "--runtime=nvidia"
+        assert "--runtime=nvidia" in self._text("ExtraParams").split()
         assert self._text("Privileged") == "false"
         gpus = self.CONFIGS["NVIDIA_VISIBLE_DEVICES"]
         assert gpus.get("Type") == "Variable" and gpus.text == "all"
@@ -533,3 +637,12 @@ class TestImageDocumentation:
     def test_tells_unraid_users_where_the_template_goes(self):
         assert f"{RAW}unraid/syncalong-server.xml" in self.DOCS
         assert "/boot/config/plugins/dockerMan/templates-user/" in self.DOCS
+
+    def test_explains_tailscale_on_unraid(self):
+        # Including the two things an installation from before needs by hand,
+        # and the message Unraid prints when the first is missing.
+        for needed in ("Use Tailscale", "--user 0:0", "No root privileges"):
+            assert needed in self.DOCS, needed
+        dockerfile = (DOCKER / "Dockerfile").read_text(encoding="utf-8")
+        state_dir = re.search(r"TAILSCALE_STATE_DIR=(\S+)", dockerfile)
+        assert state_dir and state_dir.group(1) in self.DOCS

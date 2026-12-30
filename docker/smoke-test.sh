@@ -8,6 +8,11 @@
 # is enforced, a transcription, and a transcription with vocal separation
 # (the path that exercises Demucs, torchcodec and ffmpeg together).
 #
+# The image is started twice: the way it runs by default, and as root
+# (--user 0:0), which is how the Unraid template starts it so that Unraid's
+# Tailscale integration can work. Either way the server must end up running
+# as uid 99 / gid 100.
+#
 # It needs no GPU, so CI runs it before publishing an image. To run the same
 # checks against a server that is already running — a GPU deployment, say —
 # set SMOKE_URL and SMOKE_TOKEN instead of passing an image:
@@ -39,19 +44,6 @@ fail() {
     exit 1
 }
 
-if [ -z "$url" ]; then
-    [ "$#" -eq 1 ] || fail "usage: $0 IMAGE   (or set SMOKE_URL to test a running server)"
-    port="${SMOKE_PORT:-18000}"
-    url="http://127.0.0.1:$port"
-    container="syncalong-smoke-$$"
-    echo "Starting $1 on the CPU with the tiny model …"
-    docker run -d --name "$container" -p "127.0.0.1:$port:8000" \
-        -e SYNCALONG_TOKEN="$token" \
-        -e SYNCALONG_MODEL=tiny \
-        -e SYNCALONG_DEVICE=cpu \
-        "$1" >/dev/null
-fi
-
 # Three seconds of a 440 Hz tone: enough to drive the whole pipeline. There is
 # no speech in it, so the transcript is expected to be empty or nearly so.
 python3 - "$workdir/tone.wav" <<'EOF'
@@ -66,30 +58,10 @@ with wave.open(sys.argv[1], "wb") as out:
     out.writeframes(b"".join(struct.pack("<h", f) for f in frames))
 EOF
 
-echo "Waiting for $url/health (the first start downloads the model) …"
-tries=0
-until curl -fsS -m 5 "$url/health" >"$workdir/health.json" 2>/dev/null; do
-    tries=$((tries + 1))
-    [ "$tries" -lt 120 ] || fail "the server did not answer on /health within 6 minutes"
-    if [ -n "$container" ] && [ "$(docker inspect -f '{{.State.Running}}' "$container")" != true ]; then
-        fail "the container stopped during start-up"
-    fi
-    sleep 3
-done
-echo "  health: $(cat "$workdir/health.json")"
-
 status() {
     # status METHOD-ARGS… → prints the HTTP status code of a curl request
     curl -sS -m 600 -o "$workdir/body.json" -w '%{http_code}' "$@"
 }
-
-code=$(status -F "audio=@$workdir/tone.wav" "$url/transcribe")
-[ "$code" = 401 ] || fail "a request without the token got HTTP $code, expected 401"
-echo "  without token: 401"
-
-code=$(status -H "Authorization: Bearer wrong-$token" -F "audio=@$workdir/tone.wav" "$url/transcribe")
-[ "$code" = 401 ] || fail "a request with a wrong token got HTTP $code, expected 401"
-echo "  wrong token: 401"
 
 check_transcript() {
     python3 - "$workdir/body.json" <<'EOF'
@@ -102,15 +74,77 @@ print("    model=%s language=%s words=%d" % (body["model"], body["language"], le
 EOF
 }
 
-code=$(status -H "Authorization: Bearer $token" -F "audio=@$workdir/tone.wav" "$url/transcribe")
-[ "$code" = 200 ] || fail "transcription got HTTP $code: $(cat "$workdir/body.json")"
-echo "  transcription: 200"
-check_transcript
+check_server() {
+    # check_server URL → health, token enforcement, transcription, separation
+    echo "Waiting for $1/health (the first start downloads the model) …"
+    tries=0
+    until curl -fsS -m 5 "$1/health" >"$workdir/health.json" 2>/dev/null; do
+        tries=$((tries + 1))
+        [ "$tries" -lt 120 ] || fail "the server did not answer on /health within 6 minutes"
+        if [ -n "$container" ] && [ "$(docker inspect -f '{{.State.Running}}' "$container")" != true ]; then
+            fail "the container stopped during start-up"
+        fi
+        sleep 3
+    done
+    echo "  health: $(cat "$workdir/health.json")"
 
-code=$(status -H "Authorization: Bearer $token" -F "audio=@$workdir/tone.wav" \
-    -F separate_vocals=true "$url/transcribe")
-[ "$code" = 200 ] || fail "transcription with vocal separation got HTTP $code: $(cat "$workdir/body.json")"
-echo "  transcription with vocal separation: 200"
-check_transcript
+    code=$(status -F "audio=@$workdir/tone.wav" "$1/transcribe")
+    [ "$code" = 401 ] || fail "a request without the token got HTTP $code, expected 401"
+    echo "  without token: 401"
 
-echo "OK: $url passed the smoke test."
+    code=$(status -H "Authorization: Bearer wrong-$token" -F "audio=@$workdir/tone.wav" "$1/transcribe")
+    [ "$code" = 401 ] || fail "a request with a wrong token got HTTP $code, expected 401"
+    echo "  wrong token: 401"
+
+    code=$(status -H "Authorization: Bearer $token" -F "audio=@$workdir/tone.wav" "$1/transcribe")
+    [ "$code" = 200 ] || fail "transcription got HTTP $code: $(cat "$workdir/body.json")"
+    echo "  transcription: 200"
+    check_transcript
+
+    code=$(status -H "Authorization: Bearer $token" -F "audio=@$workdir/tone.wav" \
+        -F separate_vocals=true "$1/transcribe")
+    [ "$code" = 200 ] || fail "transcription with vocal separation got HTTP $code: $(cat "$workdir/body.json")"
+    echo "  transcription with vocal separation: 200"
+    check_transcript
+}
+
+check_server_user() {
+    # The server is the container's process 1; whoever started the container,
+    # it must be the image's unprivileged user by now.
+    ids="$(docker exec "$container" grep -E '^(Uid|Gid|Groups):' /proc/1/status |
+        tr -s '[:space:]' ' ' | sed 's/ $//')"
+    [ "$ids" = "Uid: 99 99 99 99 Gid: 100 100 100 100 Groups:" ] ||
+        fail "the server does not run as uid 99 / gid 100 without extra groups: $ids"
+    echo "  server process: uid 99, gid 100"
+}
+
+if [ -n "$url" ]; then
+    check_server "$url"
+    echo "OK: $url passed the smoke test."
+    exit 0
+fi
+
+[ "$#" -eq 1 ] || fail "usage: $0 IMAGE   (or set SMOKE_URL to test a running server)"
+port="${SMOKE_PORT:-18000}"
+
+for start in default root; do
+    case "$start" in
+    default) user_option="" how="as the image's default user" ;;
+    root) user_option="--user 0:0" how="started as root (--user 0:0)" ;;
+    esac
+    container="syncalong-smoke-$$-$start"
+    echo "Starting $1 on the CPU with the tiny model, $how …"
+    # $user_option is deliberately unquoted: it is empty or two words.
+    # shellcheck disable=SC2086
+    docker run -d --name "$container" -p "127.0.0.1:$port:8000" $user_option \
+        -e SYNCALONG_TOKEN="$token" \
+        -e SYNCALONG_MODEL=tiny \
+        -e SYNCALONG_DEVICE=cpu \
+        "$1" >/dev/null
+    check_server "http://127.0.0.1:$port"
+    check_server_user
+    docker rm -f "$container" >/dev/null
+    container=""
+done
+
+echo "OK: $1 passed the smoke test."

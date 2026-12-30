@@ -55,6 +55,13 @@ ENV HOME=/cache \
     USER=syncalong \
     PYTHONUNBUFFERED=1
 
+# For Unraid's "Use Tailscale" switch, whose hook runs before the entrypoint:
+# it keeps Tailscale's login in a persistent directory and only guesses /config
+# and /data, which this image does not have. Nothing else reads this variable.
+# The hook needs the container to start as root (--user 0:0); the entrypoint
+# then hands the server over to 99:100.
+ENV TAILSCALE_STATE_DIR=/cache/.tailscale_state
+
 # What nvidia/cuda base images set: with --runtime=nvidia and neither variable,
 # the NVIDIA runtime behaves like the plain one and exposes no GPU.
 ENV NVIDIA_VISIBLE_DEVICES=all \

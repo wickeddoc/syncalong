@@ -14,6 +14,31 @@ cache path must match the Dockerfile, the token must be required and masked,
 and the store's formal rules below must hold. Change the template and the
 image together.
 
+## Why the template starts the container as root
+
+*Extra Parameters* contain `--user 0:0` for one reason: Unraid's **Use
+Tailscale** switch. Unraid swaps the image's entrypoint for its own hook
+(`/usr/local/share/docker/tailscale_container_hook` on the server), which
+installs and starts Tailscale and then runs the image's entrypoint. The hook
+refuses to work unless it is root ("ERROR: No root privileges!") and carries
+on without Tailscale.
+
+The image is built for that: started as root, its entrypoint switches to
+uid 99 / gid 100 before it runs anything and stops the container if it
+cannot, so the server is never root. The hook also needs a persistent
+directory for Tailscale's login; the image names one
+(`TAILSCALE_STATE_DIR=/cache/.tailscale_state`), because the hook only guesses
+`/config` and `/data`.
+
+Removing `--user 0:0` is safe — the container then never has root at all — but
+the Tailscale switch stops working.
+
+What this does not change: with the switch on, Tailscale's service runs as
+root inside the container, and its state directory sits in a folder the
+server's user can write. That is how Unraid's integration works for every
+container (its default is `/config/.tailscale_state`), not something this
+image adds.
+
 ## Publishing to Community Applications
 
 The store takes submissions through <https://ca.unraid.net/submit> (sign in

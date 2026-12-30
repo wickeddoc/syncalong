@@ -19,7 +19,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   dependencies are pinned to the versions the accuracy benchmarks ran with.
   See the [Docker & Unraid guide](https://syncalong.readthedocs.io/en/latest/docker/).
 - **Unraid template** for that image (`unraid/`), with the GPU settings, a
-  masked token field and the model cache on the appdata share.
+  masked token field and the model cache on the appdata share. Unraid's
+  **Use Tailscale** switch works with it: the template starts the container as
+  root, which Unraid's Tailscale set-up requires, and the image then hands the
+  server over to `nobody:users` (uid 99 / gid 100) before it starts — it never
+  runs as root, however the container was started.
 
 ## [2.1.0] — 2026-12-01
 

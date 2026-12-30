@@ -15,7 +15,7 @@
   <WebUI>http://[IP]:[PORT:8000]/health</WebUI>
   <TemplateURL>https://raw.githubusercontent.com/wickeddoc/syncalong/master/unraid/syncalong-server.xml</TemplateURL>
   <Icon>https://raw.githubusercontent.com/wickeddoc/syncalong/master/unraid/syncalong.png</Icon>
-  <ExtraParams>--runtime=nvidia</ExtraParams>
+  <ExtraParams>--runtime=nvidia --user 0:0</ExtraParams>
   <Requires>**Nvidia Driver plugin** with driver version 580 or newer, and an NVIDIA GPU of the GTX 16 / RTX 20 series or newer (the image uses CUDA 13). About 5 GB of VRAM for the default model. Internet access on first start to download the model.</Requires>
   <License>MIT</License>
   <Config Name="API port" Target="8000" Default="8000" Mode="tcp" Description="Port the syncalong clients connect to (--server http://TOWER:8000)." Type="Port" Display="always" Required="true" Mask="false">8000</Config>

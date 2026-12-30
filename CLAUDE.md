@@ -159,7 +159,16 @@ System dependency: `ffmpeg` must be installed wherever Whisper actually runs
   (Unraid's nobody:users). That uid has no `/etc/passwd` entry in the image, so
   the Dockerfile sets `LOGNAME`/`USER`: PyTorch calls `getpass.getuser()` when
   Demucs saves its stems and fails without a name (the first CI build's smoke
-  test caught exactly this). `docker/smoke-test.sh` is an end-to-end check
+  test caught exactly this). **Started as root (`--user 0:0`) the entrypoint
+  re-executes itself through `setpriv` as 99:100** as its very first step —
+  before the checks, the server, or a command run in the server's place — and
+  the container stops if that fails; nothing it starts is ever root. Root
+  start exists for Unraid's "Use Tailscale" switch: Unraid replaces the
+  entrypoint with a hook that must be root to install and start Tailscale and
+  then runs ours. The hook also needs a persistent state directory and only
+  guesses `/config` and `/data`, hence `ENV TAILSCALE_STATE_DIR` in the
+  Dockerfile. The smoke test starts the image both ways and checks process 1's
+  uid. `docker/smoke-test.sh` is an end-to-end check
   (health, token, transcription, vocal separation) against an image or, with
   `SMOKE_URL`, a running server.
 - **Image publishing** (`.github/workflows/docker.yml`): called by the release
@@ -170,7 +179,9 @@ System dependency: `ffmpeg` must be installed wherever Whisper actually runs
   `docker` commands and no third-party actions**, and passes every input
   through `env:` — keep it so.
 - **Unraid** (`unraid/syncalong-server.xml` + icon, and `ca_profile.xml` at the
-  repo root, which Community Applications requires there). `tests/test_docker.py`
+  repo root, which Community Applications requires there). The template's
+  *Extra Parameters* are `--runtime=nvidia --user 0:0`: the second is what
+  makes the Tailscale switch work (see the image's root start above). `tests/test_docker.py`
   checks the template against the image and the store's formal rules;
   `unraid/README.md` has the submission steps. Neither the image nor the GPU
   path can be exercised in CI or without a Docker daemon — the smoke test on a
